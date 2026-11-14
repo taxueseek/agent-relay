@@ -1,0 +1,17 @@
+[project]
+name = "agent-relay"
+version = "0.1.4"
+description = "Cross-product AI coding agent task handoff and delegation across Claude Code, Codex, Grok, Kimi, and MiMo."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.8"
+authors = [{ name = "taxueseek" }]
+keywords = ["ai-agent", "handoff", "multi-agent", "claude-code", "codex", "mcp"]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/taxueseek/agent-relay"
+Repository = "https://github.com/taxueseek/agent-relay"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

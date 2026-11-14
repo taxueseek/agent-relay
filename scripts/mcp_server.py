@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""mcp_server.py — Zero-dependency MCP stdio & CLI-call server for agent-relay.
+
+Usage:
+  python3 scripts/mcp_server.py                    # Start MCP stdio server
+  python3 scripts/mcp_server.py --call <tool> '{}' # Single-shot tool execution
+  python3 scripts/mcp_server.py --test             # Offline smoke test
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPTS_DIR.parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from core.env_map import map_workspace, scan_environments  # noqa: E402
+from core.goal_lint import lint_goal  # noqa: E402
+from core.patterns import suggest_patterns  # noqa: E402
+from core.peers import probe_all, suggest_to_peer  # noqa: E402
+from core.plan import plan_action  # noqa: E402
+
+VERSION = "0.1.4"
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "relay_envs",
+        "description": "Scan local AI coding agent installations (Claude Code, Codex, Grok, Kimi, ZCode, etc.) and map a workspace path to each agent's storage directories.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "cwd": {"type": "string", "description": "Optional project directory to map across agents"},
+            },
+        },
+    },
+    {
+        "name": "relay_peers",
+        "description": "Probe which peer CLIs are ready on this machine for pack/resume and delegate/invoke.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Optional task description to also get a recommended peer"},
+            },
+        },
+    },
+    {
+        "name": "relay_goal_lint",
+        "description": "Harden a rough task description into a falsifiable handoff contract with a VERIFY command.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "goal": {"type": "string", "description": "Task goal or prompt to lint"},
+                "verify_cmd": {"type": "string", "description": "Optional explicit shell verification command"},
+                "mode": {"type": "string", "enum": ["continue", "review", "implement", "fix"], "description": "Execution mode"},
+                "to_peer": {"type": "string", "description": "Target peer name (claude, grok, kimi_code, codex, mimo)"},
+            },
+            "required": ["goal"],
+        },
+    },
+    {
+        "name": "relay_plan",
+        "description": "Zero-token dry-run router: inspect target peer, contract readiness, and risks before spending tokens.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Task description"},
+                "to_peer": {"type": "string", "description": "Target peer"},
+                "from_peer": {"type": "string", "description": "Source peer or 'auto'"},
+                "action": {"type": "string", "enum": ["delegate", "pack", "handoff", "bridge"], "description": "Planned relay action"},
+                "mode": {"type": "string", "enum": ["continue", "review", "implement", "fix"], "description": "Task mode"},
+                "verify_cmd": {"type": "string", "description": "Verification command"},
+                "cwd": {"type": "string", "description": "Project directory"},
+            },
+            "required": ["task"],
+        },
+    },
+    {
+        "name": "relay_pack",
+        "description": "Pack current session context, touched files, git state, and goal into a compact packet.json + HANDOFF.md.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "goal": {"type": "string", "description": "Handoff goal (optionally including VERIFY:)"},
+                "from_peer": {"type": "string", "description": "Source peer or 'auto'"},
+                "to_peer": {"type": "string", "description": "Target peer"},
+                "budget": {"type": "string", "enum": ["short", "medium"], "description": "Packet context budget"},
+                "verify_cmd": {"type": "string", "description": "Shell verification command"},
+                "lint_goal": {"type": "boolean", "description": "Run goal-lint before packing"},
+                "cwd": {"type": "string", "description": "Project directory"},
+            },
+        },
+    },
+    {
+        "name": "relay_resume",
+        "description": "Load a handoff packet ('latest' or packet_id) and return its resume inject block with file/git staleness checks.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "packet_id": {"type": "string", "description": "Packet ID or 'latest'"},
+                "cwd": {"type": "string", "description": "Project directory"},
+            },
+        },
+    },
+    {
+        "name": "relay_job_status",
+        "description": "Inspect the status and verification result of an async handoff or delegate job.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "packet_id": {"type": "string", "description": "Packet ID or 'latest'"},
+                "cwd": {"type": "string", "description": "Project directory"},
+            },
+        },
+    },
+]
+
+_TOOL_NAMES = {t["name"] for t in TOOLS}
+_response_format = "content-length"
+
+
+def _ok(payload: Any) -> dict[str, Any]:
+    text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False, indent=2)
+    return {"content": [{"type": "text", "text": text}], "isError": False}
+
+
+def _err(message: str) -> dict[str, Any]:
+    return {"content": [{"type": "text", "text": json.dumps({"error": message}, ensure_ascii=False)}], "isError": True}
+
+
+def _run_cli(args: list[str], cwd: str | None = None, timeout: int = 90) -> tuple[int, str, str]:
+    env = dict(os.environ)
+    env.setdefault("PYTHONUTF8", "1")
+    proc = subprocess.run(
+        [sys.executable, str(SCRIPTS_DIR / "relay_cli.py"), *args],
+        cwd=cwd or str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        env=env,
+    )
+    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+
+
+def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+    args = arguments if isinstance(arguments, dict) else {}
+    if name not in _TOOL_NAMES:
+        return _err(f"Unknown tool: {name}")
+
+    try:
+        if name == "relay_envs":
+            cwd = Path(args["cwd"]).resolve() if args.get("cwd") else Path.cwd()
+            return _ok({
+                "envs": [e.to_dict() for e in scan_environments()],
+                "workspace": map_workspace(cwd),
+            })
+
+        if name == "relay_peers":
+            rows = probe_all(include_optional=True)
+            peers = [
+                {
+                    "id": r.id,
+                    "present": r.present,
+                    "evidence": r.evidence,
+                    "pack": r.pack,
+                    "delegate": r.delegate,
+                    "primary": r.primary,
+                    "notes": r.notes,
+                }
+                for r in rows
+            ]
+            out: dict[str, Any] = {"peers": peers}
+            task = str(args.get("task") or "").strip()
+            if task:
+                out["suggested_peer"] = suggest_to_peer(task)
+                out["patterns"] = suggest_patterns(task)
+            return _ok(out)
+
+        if name == "relay_goal_lint":
+            goal = str(args.get("goal") or "").strip()
+            if not goal:
+                return _err("'goal' is required")
+            contract = lint_goal(
+                goal,
+                verify_cmd=str(args.get("verify_cmd") or ""),
+                mode=str(args.get("mode") or ""),
+                peer=str(args.get("to_peer") or ""),
+            )
+            return _ok(contract)
+
+        if name == "relay_plan":
+            task = str(args.get("task") or "").strip()
+            if not task:
+                return _err("'task' is required")
+            cwd = Path(args["cwd"]).resolve() if args.get("cwd") else Path.cwd()
+            plan = plan_action(
+                task=task,
+                to_peer=str(args.get("to_peer") or ""),
+                from_peer=str(args.get("from_peer") or "auto"),
+                mode=str(args.get("mode") or ""),
+                verify_cmd=str(args.get("verify_cmd") or ""),
+                action=str(args.get("action") or "delegate"),
+                cwd=cwd,
+            )
+            return _ok(plan)
+
+        if name == "relay_pack":
+            cmd = ["pack", "--from", str(args.get("from_peer") or "auto"), "--budget", str(args.get("budget") or "short")]
+            if args.get("to_peer"):
+                cmd.extend(["--to", str(args["to_peer"])])
+            if args.get("goal"):
+                cmd.extend(["--goal", str(args["goal"])])
+            if args.get("verify_cmd"):
+                cmd.extend(["--verify-cmd", str(args["verify_cmd"])])
+            if args.get("lint_goal"):
+                cmd.append("--lint-goal")
+            if args.get("cwd"):
+                cmd.extend(["--cwd", str(args["cwd"])])
+            rc, out, err = _run_cli(cmd, cwd=args.get("cwd"))
+            if rc != 0:
+                return _err(err or out or f"relay_cli pack exited {rc}")
+            return _ok({"status": "packed", "output": out})
+
+        if name == "relay_resume":
+            cmd = ["resume", str(args.get("packet_id") or "latest")]
+            if args.get("cwd"):
+                cmd.extend(["--cwd", str(args["cwd"])])
+            rc, out, err = _run_cli(cmd, cwd=args.get("cwd"))
+            if rc != 0:
+                return _err(err or out or f"relay_cli resume exited {rc}")
+            return _ok(out)
+
+        if name == "relay_job_status":
+            cmd = ["job-status", "--packet", str(args.get("packet_id") or "latest"), "--json"]
+            if args.get("cwd"):
+                cmd.extend(["--cwd", str(args["cwd"])])
+            rc, out, err = _run_cli(cmd, cwd=args.get("cwd"))
+            if rc != 0 and not out:
+                return _err(err or f"relay_cli job-status exited {rc}")
+            try:
+                return _ok(json.loads(out.splitlines()[0] if not out.startswith("{") else out))
+            except Exception:
+                return _ok({"raw": out})
+
+    except subprocess.TimeoutExpired:
+        return _err(f"Tool '{name}' timed out")
+    except Exception as exc:
+        return _err(str(exc))
+
+    return _err(f"Unhandled tool: {name}")
+
+
+def handle_rpc(method: str, params: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    params = params or {}
+    if method == "initialize":
+        return {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "agent-relay", "version": VERSION},
+            "instructions": (
+                "agent-relay: cross-product AI agent handoff and delegation. "
+                "Use relay_goal_lint and relay_plan (0 tokens) before packing or delegating. "
+                "Never put secrets or API keys inside handoff goals."
+            ),
+        }
+    if method == "tools/list":
+        return {"tools": TOOLS}
+    if method == "tools/call":
+        return execute_tool(params.get("name", ""), params.get("arguments"))
+    if method == "ping":
+        return {}
+    if method.startswith("notifications/"):
+        return None
+    return {"error": {"code": -32601, "message": f"Method not found: {method}"}}
+
+
+def _send_message(payload: dict[str, Any]) -> None:
+    encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    if _response_format == "ndjson":
+        sys.stdout.buffer.write(encoded + b"\n")
+    else:
+        header = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii")
+        sys.stdout.buffer.write(header + encoded)
+    sys.stdout.buffer.flush()
+
+
+def run_stdio() -> None:
+    global _response_format
+    sys.stderr.write("[agent-relay-mcp] ready, waiting for stdin\n")
+    sys.stderr.flush()
+    while True:
+        req_id = None
+        try:
+            line = sys.stdin.buffer.readline()
+            if not line:
+                break
+            header = line.decode("utf-8", errors="replace").strip()
+            if not header:
+                continue
+            if header.lower().startswith("content-length:"):
+                _response_format = "content-length"
+                length = int(header.split(":", 1)[1].strip())
+                while True:
+                    sep = sys.stdin.buffer.readline()
+                    if not sep or sep in (b"\r\n", b"\n"):
+                        break
+                body = sys.stdin.buffer.read(length).decode("utf-8", errors="replace")
+                req = json.loads(body)
+            else:
+                _response_format = "ndjson"
+                req = json.loads(header)
+
+            req_id = req.get("id")
+            result = handle_rpc(req.get("method", ""), req.get("params"))
+            if result is None:
+                continue
+            if "error" in result and len(result) == 1:
+                _send_message({"jsonrpc": "2.0", "id": req_id, "error": result["error"]})
+            else:
+                _send_message({"jsonrpc": "2.0", "id": req_id, "result": result})
+        except json.JSONDecodeError:
+            _send_message({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32700, "message": "Parse error"}})
+        except Exception as exc:
+            _send_message({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}})
+
+
+def _test_mode() -> int:
+    init = handle_rpc("initialize", {})
+    listed = handle_rpc("tools/list", {})
+    assert init and init["serverInfo"]["name"] == "agent-relay"
+    assert listed and len(listed["tools"]) == len(TOOLS)
+    lint = execute_tool("relay_goal_lint", {"goal": "Fix auth timeout VERIFY: pytest -q"})
+    assert lint["isError"] is False
+    print(json.dumps({"ok": True, "tools": [t["name"] for t in TOOLS], "version": VERSION}, indent=2))
+    return 0
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    if argv and argv[0] == "--test":
+        return _test_mode()
+    if argv and argv[0] == "--call":
+        if len(argv) < 2:
+            sys.stderr.write("usage: mcp_server.py --call <tool> [json-args]\n")
+            return 2
+        payload = json.loads(argv[2]) if len(argv) > 2 else {}
+        res = execute_tool(argv[1], payload)
+        print(res["content"][0]["text"])
+        return 1 if res.get("isError") else 0
+    run_stdio()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

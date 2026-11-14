@@ -1,0 +1,51 @@
+{
+  "name": "agent-relay",
+  "version": "0.1.4",
+  "description": "Cross-product AI coding agent task handoff and delegation (Claude Code, Codex, Grok Build, Kimi Code, MiMo, ZCode). Packs compact HANDOFF packets with VERIFY contracts. Zero pip dependencies.",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "agent-handoff",
+    "multi-agent",
+    "claude-code",
+    "codex",
+    "kimi",
+    "grok",
+    "ai-agent",
+    "rate-limit",
+    "npx"
+  ],
+  "license": "ISC",
+  "author": "taxueseek",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/taxueseek/agent-relay.git"
+  },
+  "homepage": "https://github.com/taxueseek/agent-relay#readme",
+  "bugs": {
+    "url": "https://github.com/taxueseek/agent-relay/issues"
+  },
+  "bin": {
+    "agent-relay": "bin/agent-relay.js"
+  },
+  "files": [
+    "bin/",
+    "scripts/",
+    "commands/",
+    "hooks/",
+    "references/",
+    "templates/",
+    "assets/",
+    "SKILL.md",
+    "README.md",
+    "README.zh.md",
+    "LICENSE",
+    "!**/__pycache__/**",
+    "!**/*.pyc"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}

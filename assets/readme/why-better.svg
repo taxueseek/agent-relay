@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="290" viewBox="0 0 1200 290" role="img" aria-labelledby="title desc">
+  <title id="title">Why Agent Relay</title>
+  <desc id="desc">Comparison between copy-pasting transcripts, starting over, and using agent-relay handoff packets.</desc>
+  <rect width="1200" height="290" rx="22" fill="#0B1220" stroke="#1E2A3F"/>
+
+  <g transform="translate(28 28)">
+    <rect width="360" height="234" rx="16" fill="#101826" stroke="#1E2A3F"/>
+    <text x="24" y="38" font-family="ui-monospace, Menlo, monospace" font-size="12" fill="#64748B">COPY-PASTING CHAT LOGS</text>
+    <text x="24" y="68" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="20" font-weight="700" fill="#E2E8F0">Bloated &amp; Fragile</text>
+    <text x="24" y="106" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" fill="#94A3B8">× Pastes 30k+ noisy tokens</text>
+    <text x="24" y="136" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" fill="#94A3B8">× Drops changed-file boundaries</text>
+    <text x="24" y="166" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" fill="#94A3B8">× No staleness check after edits</text>
+    <text x="24" y="196" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" fill="#94A3B8">× Easy to leak env secrets</text>
+  </g>
+
+  <g transform="translate(420 28)">
+    <rect width="360" height="234" rx="16" fill="#101826" stroke="#1E2A3F"/>
+    <text x="24" y="38" font-family="ui-monospace, Menlo, monospace" font-size="12" fill="#64748B">STARTING FRESH</text>
+    <text x="24" y="68" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="20" font-weight="700" fill="#E2E8F0">Slow Re-Discovery</text>
+    <text x="24" y="106" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" fill="#94A3B8">× Next agent re-reads entire repo</text>
+    <text x="24" y="136" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" fill="#94A3B8">× Repeats already-rejected paths</text>
+    <text x="24" y="166" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" fill="#94A3B8">× Vague goal without acceptance test</text>
+    <text x="24" y="196" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" fill="#94A3B8">× Manual CLI switching every time</text>
+  </g>
+
+  <g transform="translate(812 28)">
+    <rect width="360" height="234" rx="16" fill="#0D1829" stroke="#38BDF8" stroke-width="2"/>
+    <text x="24" y="38" font-family="ui-monospace, Menlo, monospace" font-size="12" fill="#38BDF8">AGENT RELAY</text>
+    <text x="24" y="68" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="20" font-weight="700" fill="#E8EEF7">Verified Handoff</text>
+    <text x="24" y="106" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" fill="#CBD5E1">✓ Compact ~1.2 KB HANDOFF.md</text>
+    <text x="24" y="136" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" fill="#CBD5E1">✓ goal-lint + 0-token dry-run plan</text>
+    <text x="24" y="166" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" fill="#CBD5E1">✓ Async or --visible CLI handoff</text>
+    <text x="24" y="196" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif" font-size="14" fill="#34D399">✓ VERIFY gate + structured result.json</text>
+  </g>
+</svg>

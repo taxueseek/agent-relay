@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.taxueseek/agent-relay",
+  "title": "Agent Relay",
+  "description": "Cross-product AI coding agent handoff and delegation across Claude Code, Codex, Grok, Kimi, and MiMo.",
+  "repository": {
+    "url": "https://github.com/taxueseek/agent-relay",
+    "source": "github"
+  },
+  "version": "0.1.4",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "agent-relay",
+      "version": "0.1.4",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

@@ -19,15 +19,15 @@
 <p align="center">
   <a href="https://github.com/taxueseek/agent-relay/stargazers"><img src="https://img.shields.io/github/stars/taxueseek/agent-relay?style=social" alt="stars" /></a>
   <a href="https://github.com/taxueseek/agent-relay/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/taxueseek/agent-relay/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
-  <a href="https://github.com/taxueseek/agent-relay/releases"><img src="https://img.shields.io/badge/version-0.1.4-38bdf8?style=flat-square" alt="version 0.1.4" /></a>
+  <a href="https://github.com/taxueseek/agent-relay/releases"><img src="https://img.shields.io/badge/version-0.2.0-38bdf8?style=flat-square" alt="version 0.2.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-ISC-6f675e?style=flat-square" alt="ISC license" /></a>
-  <a href="#mcp-tools"><img src="https://img.shields.io/badge/MCP-7%20tools-purple?style=flat-square" alt="MCP 7 tools" /></a>
+  <a href="#mcp-tools"><img src="https://img.shields.io/badge/MCP-8%20tools-purple?style=flat-square" alt="MCP 8 tools" /></a>
   <a href="#quick-start"><img src="https://img.shields.io/badge/python-3.8%2B%20stdlib-34d399?style=flat-square" alt="Python 3.8+ stdlib" /></a>
 </p>
 
 > **Part of the AI Coding Agent Enhancement Suite**: [argo](https://github.com/taxueseek/argo) (multi-engine web &amp; evidence search) · [session-digger](https://github.com/taxueseek/session-digger) (cross-agent memory &amp; usage analytics) · **agent-relay** (cross-product task handoff) · [code-gate](https://github.com/taxueseek/code-gate) (deterministic code review gate).
 
-**Agent Relay** lets you hand off an active coding task across **Claude Code, Codex, Grok Build, Kimi Code, MiMo, and ZCode** when you hit a rate limit, switch tools, or move to another machine — without copy-pasting 50k tokens of raw chat logs.
+**Agent Relay** lets you hand off or delegate an active coding task across **Antigravity, Claude Code, Codex, Dim, Grok Build, Kimi Code, MiMo, and ZCode** when you hit a rate limit, switch tools, or offload implementation loops to a cheaper/free model — without copy-pasting 50k tokens of raw chat logs.
 
 It packs your **goal, touched files, git diff state, and next steps** into a compact **~1.2 KB `HANDOFF.md` + `packet.json`**, checks file staleness on resume, and enforces falsifiable **`VERIFY:`** acceptance gates.
 
@@ -37,6 +37,10 @@ Python 3.8+ standard library only. Zero pip dependencies.
 
 ## Quick Start
 
+- **Antigravity Native Plugin (Skill + MCP + Rules)**:
+  ```bash
+  git clone https://github.com/taxueseek/agent-relay.git ~/.gemini/config/plugins/agent-relay
+  ```
 - **Claude Code (MCP)**:
   ```bash
   claude mcp add agent-relay -- npx -y agent-relay
@@ -180,5 +184,5 @@ See [README.zh.md](README.zh.md) for the complete Chinese guide, collaboration p
 ---
 
 <p align="center">
-  <sub>agent-relay v0.1.4 · Product-Agnostic · Zero Pip Dependencies · Verified Handoffs</sub>
+  <sub>agent-relay v0.2.0 · Skill + Native AGY Plugin · Zero Pip Dependencies · Verified Handoffs</sub>
 </p>

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "agent-relay": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "exec python3 \"${AGENT_RELAY_ROOT:-$HOME/.gemini/config/plugins/agent-relay}/scripts/mcp_server.py\""
+      ]
+    }
+  }
+}

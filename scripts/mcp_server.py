@@ -27,7 +27,7 @@ from core.patterns import suggest_patterns  # noqa: E402
 from core.peers import probe_all, suggest_to_peer  # noqa: E402
 from core.plan import plan_action  # noqa: E402
 
-VERSION = "0.1.4"
+VERSION = "0.2.0"
 
 TOOLS: list[dict[str, Any]] = [
     {
@@ -119,6 +119,33 @@ TOOLS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "name": "relay_delegate",
+        "description": "Delegate a scoped task to another CLI agent peer (dim, claude, codex, grok, kimi_code, mimo) with optional VERIFY command.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "to_peer": {
+                    "type": "string",
+                    "description": "Target peer: dim, claude, codex, grok, kimi_code, or mimo",
+                },
+                "task": {"type": "string", "description": "Concrete task description (may include VERIFY: ...)"},
+                "mode": {
+                    "type": "string",
+                    "enum": ["implement", "review", "fix"],
+                    "description": "Delegation mode (default: implement)",
+                },
+                "model": {
+                    "type": "string",
+                    "description": "Optional model override (for dim: 'provider/model_id', e.g. 'openrouter/meta/muse-ember-1.1:free'; for mimo: model id)",
+                },
+                "cwd": {"type": "string", "description": "Working directory for the delegated task"},
+                "timeout": {"type": "integer", "description": "Timeout in seconds (default: 180)"},
+                "dry_run": {"type": "boolean", "description": "Print command without invoking peer"},
+            },
+            "required": ["to_peer", "task"],
+        },
+    },
 ]
 
 _TOOL_NAMES = {t["name"] for t in TOOLS}
@@ -134,9 +161,16 @@ def _err(message: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": json.dumps({"error": message}, ensure_ascii=False)}], "isError": True}
 
 
-def _run_cli(args: list[str], cwd: str | None = None, timeout: int = 90) -> tuple[int, str, str]:
+def _run_cli(
+    args: list[str],
+    cwd: str | None = None,
+    timeout: int = 90,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[int, str, str]:
     env = dict(os.environ)
     env.setdefault("PYTHONUTF8", "1")
+    if extra_env:
+        env.update(extra_env)
     proc = subprocess.run(
         [sys.executable, str(SCRIPTS_DIR / "relay_cli.py"), *args],
         cwd=cwd or str(REPO_ROOT),
@@ -249,6 +283,32 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
                 return _ok(json.loads(out.splitlines()[0] if not out.startswith("{") else out))
             except Exception:
                 return _ok({"raw": out})
+
+        if name == "relay_delegate":
+            to_peer = str(args.get("to_peer") or "").strip()
+            task = str(args.get("task") or "").strip()
+            if not to_peer or not task:
+                return _err("'to_peer' and 'task' are required")
+            cmd = ["delegate", "--to", to_peer, "--task", task]
+            if args.get("mode"):
+                cmd.extend(["--mode", str(args["mode"])])
+            if args.get("cwd"):
+                cmd.extend(["--cwd", str(args["cwd"])])
+            timeout = int(args.get("timeout") or 180)
+            cmd.extend(["--timeout", str(timeout)])
+            if args.get("dry_run"):
+                cmd.append("--dry-run")
+            extra_env: dict[str, str] = {}
+            model = str(args.get("model") or "").strip()
+            if model:
+                if to_peer == "dim":
+                    extra_env["AGENT_RELAY_DIM_MODEL"] = model
+                elif to_peer in ("mimo", "mimocode", "mimo_code"):
+                    extra_env["AGENT_RELAY_MIMO_MODEL"] = model
+            rc, out, err = _run_cli(cmd, cwd=args.get("cwd"), timeout=timeout + 15, extra_env=extra_env)
+            if rc != 0:
+                return _err(err or out or f"relay_cli delegate exited {rc}")
+            return _ok({"status": "ok", "peer": to_peer, "output": out})
 
     except subprocess.TimeoutExpired:
         return _err(f"Tool '{name}' timed out")

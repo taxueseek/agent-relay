@@ -220,6 +220,7 @@ Schema：`agent-relay/v1`。packet 默认短预算，避免 token 膨胀。
 | `SESSION_DIGGER_ROOT` / `SD_ROOT` | session-digger 路径（可选增强） |
 | `AGENT_RELAY_HOME` | packet 存储根，默认 `~/.agents/relay` |
 | `AGENT_RELAY_TERMINAL` | 可见终端：`Ghostty` / `Terminal` 等 |
+| `AGENT_RELAY_DIM_MODEL` | Dim 模型规格（`provider/model_id`，默认 `openrouter/meta/muse-ember-1.1:free`） |
 | `AGENT_RELAY_MIMO_MODEL` | MiMo 模型名 |
 | `AGENT_RELAY_ENABLE_ZCODE_INVOKE` | 实验性打开 ZCode invoke |
 | `AGENT_RELAY_EVAL_SESSION` | eval / 调试时指定会话文件 |
@@ -240,6 +241,13 @@ python3 scripts/eval_wave2.py --project . --dry-run
 ---
 
 ## 版本
+
+### v0.2.0
+
+- 升级为 **Skill + Antigravity 原生插件双模式**：新增根目录 `plugin.json`、`mcp_config.json`、`rules/AGENTS.md` 与 `skills/agent-relay/SKILL.md`（软链指向根 `SKILL.md` 单一真源）  
+- 新增 `dim` 一等可委派 peer（`dim exec`，默认模型 `openrouter/meta/muse-ember-1.1:free`，自动拆分 `provider/model_id`，同步与异步执行层内置 SQLite `database is locked` 指数退避重试）  
+- 修复 `codex` 委派适配器为 `codex exec -C <cwd> --skip-git-repo-check -s workspace-write`  
+- MCP 服务新增第 8 个工具 `relay_delegate`（支持 `to_peer`、`model` 覆盖、`mode`、`cwd`、`timeout` 与 `dry_run`）  
 
 ### v0.1.4
 

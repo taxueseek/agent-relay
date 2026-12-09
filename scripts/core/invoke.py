@@ -195,6 +195,56 @@ def mimo_default_model() -> str:
     return "deepseek/deepseek-v4-flash"
 
 
+DIM_DEFAULT_MODEL = "openrouter/meta/muse-ember-1.1:free"
+
+
+def dim_default_model() -> str:
+    """Model spec for dim exec: env AGENT_RELAY_DIM_MODEL > default."""
+    env = (os.environ.get("AGENT_RELAY_DIM_MODEL") or "").strip()
+    return env or DIM_DEFAULT_MODEL
+
+
+def split_dim_model(spec: str) -> tuple[str, str]:
+    """Split 'provider/model_id' into (provider, model_id); fail fast if invalid."""
+    raw = (spec or "").strip()
+    parts = raw.split("/", 1)
+    if len(parts) != 2 or not parts[0].strip() or not parts[1].strip():
+        raise ValueError(f"Invalid dim model spec (expected 'provider/model_id'): {spec!r}")
+    return parts[0].strip(), parts[1].strip()
+
+
+def _run_subprocess_with_retry(
+    peer: str,
+    cmd: list[str],
+    *,
+    cwd: str,
+    timeout: int,
+    env: dict[str, str],
+    max_retries: int = 4,
+) -> subprocess.CompletedProcess[str]:
+    """Run peer subprocess; retry dim SQLite lock contention with exponential backoff."""
+    attempt = 0
+    while True:
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+        )
+        if (
+            peer == "dim"
+            and proc.returncode != 0
+            and "database is locked" in (proc.stderr or "").lower()
+            and attempt < max_retries
+        ):
+            attempt += 1
+            time.sleep(0.5 * (2 ** (attempt - 1)))
+            continue
+        return proc
+
+
 def find_kimi_session_after(*, started_after_unix: float, marker: str = "agent-relay") -> dict[str, str] | None:
     """Newest kimi-code session dir after timestamp, optionally matching marker in wire.jsonl."""
     root = Path.home() / ".kimi-code" / "sessions"
@@ -343,6 +393,12 @@ def peer_resume_cmd(peer: str, session_id: str) -> str:
     if peer in ("mimo", "mimocode", "mimo_code"):
         binary = resolve_binary("mimo") or "mimo"
         return f"{binary} -s {session_id}"
+    if peer == "dim":
+        binary = resolve_binary("dim") or "dim"
+        return f"{binary} exec resume {session_id}"
+    if peer == "codex":
+        binary = resolve_binary("codex") or "codex"
+        return f"{binary} exec resume {session_id}"
     return f"{peer} --resume {session_id}"
 
 
@@ -464,6 +520,7 @@ def resolve_binary(peer: str, *, force_zcode: bool = False) -> str | None:
         "codex": ["codex"],
         "kimi_code": ["kimi", "kimi-cli"],
         "mimo": ["mimo", "mimocode"],
+        "dim": ["dim"],
     }
     # prefer explicit install locations first for kimi
     if peer == "kimi_code":
@@ -480,6 +537,10 @@ def resolve_binary(peer: str, *, force_zcode: bool = False) -> str | None:
         ):
             if c.is_file() and os.access(c, os.X_OK):
                 return str(c)
+    if peer == "dim":
+        c = Path.home() / ".local" / "bin" / "dim"
+        if c.is_file() and os.access(c, os.X_OK):
+            return str(c)
     for name in mapping.get(peer, [peer]):
         p = shutil.which(name)
         if p:
@@ -676,11 +737,10 @@ def run_async_job(job_path: str | Path) -> int:
     job["status"] = "running"
     job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     try:
-        proc = subprocess.run(
+        proc = _run_subprocess_with_retry(
+            peer,
             cmd,
             cwd=str(cwd),
-            capture_output=True,
-            text=True,
             timeout=timeout,
             env={**os.environ, "AGENT_RELAY_PACKET": str(packet_dir)},
         )
@@ -1051,6 +1111,28 @@ def invoke_peer(
                 cmd.extend(["-f", str(handoff)])
             if local_handoff.exists() and local_handoff.resolve() != handoff.resolve():
                 cmd.extend(["-f", str(local_handoff)])
+        elif peer == "dim":
+            provider, model_id = split_dim_model(dim_default_model())
+            cmd = [
+                binary,
+                "exec",
+                "--provider",
+                provider,
+                "--model",
+                model_id,
+                prompt,
+            ]
+        elif peer == "codex":
+            cmd = [
+                binary,
+                "exec",
+                "-C",
+                str(cwd),
+                "--skip-git-repo-check",
+                "-s",
+                "workspace-write",
+                prompt,
+            ]
         else:
             cmd = [binary, "-p", prompt]
 
@@ -1150,11 +1232,10 @@ def invoke_peer(
             )
 
         # ---- sync wait path ----
-        proc = subprocess.run(
+        proc = _run_subprocess_with_retry(
+            peer,
             cmd,
             cwd=str(cwd),
-            capture_output=True,
-            text=True,
             timeout=timeout,
             env={**os.environ, "AGENT_RELAY_PACKET": str(packet_dir)},
         )

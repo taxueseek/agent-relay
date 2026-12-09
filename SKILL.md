@@ -4,7 +4,7 @@ description: |
   跨产品 Agent 任务接力、委派与协作。额度切换、压缩续跑、子代理调用（Claude Code / Grok Build / Kimi Code / Codex 等）。
   触发：接力、交接、handoff、delegate、委派、resume、接着做、额度没了、换环境继续、跨 Agent、子代理、bridge、启动协作、pack 会话、goal-lint、先 plan。
   不负责：会话分析本体（用 session-digger）、在线多 Agent 通信（CommHub）、Codex 舰队编排（用 codex-workflows）。
-version: 0.1.4
+version: 0.2.0
 ---
 
 # agent-relay
@@ -28,10 +28,10 @@ python3 "$RELAY" resume [latest|packet-id]
 python3 "$RELAY" bridge <keyword> [--deep]
 python3 "$RELAY" suggest [--task TEXT]   # peer 推荐 + harness pattern
 # 真调（默认 async + lean；--wait 同步等结束）
-python3 "$RELAY" invoke --to claude|grok|kimi_code|mimo [--wait] [--visible] [--full-context]
+python3 "$RELAY" invoke --to dim|claude|codex|grok|kimi_code|mimo [--wait] [--visible] [--full-context]
 python3 "$RELAY" job-status [--packet latest] [--json] [--verbose]
 python3 "$RELAY" handoff --to claude --goal "… VERIFY: test -f path && rg -q TOK path" [--wait] [--visible]
-python3 "$RELAY" delegate --to claude --task "写文件 X 内容 Y VERIFY: test -f X && rg -q Y X" [--mode implement|review|fix] [--strict-goal] [--visible]
+python3 "$RELAY" delegate --to dim --task "写文件 X 内容 Y VERIFY: test -f X && rg -q Y X" [--mode implement|review|fix] [--strict-goal] [--visible]
 # goal 建议带 VERIFY: 可脚本验收；结束后读 result.json 一屏回执
 # 可见终端默认 Ghostty；zcode 无 CLI invoke
 # 评估（按项目 cwd 探测会话；无硬编码用户路径；mac/linux/win）：
@@ -66,7 +66,7 @@ goal-lint → plan → pack/delegate → job-status / VERIFY
 | 接着做 / resume | `resume latest`，注入后先 Read primary 文件 |
 | 跨环境对齐 / 另一个产品做到哪 | `bridge <关键词>` |
 | 该交给谁 + 用什么模式 | `suggest --task "..."` |
-| **直接调用另一产品继续/审查** | `invoke --to claude|grok|kimi_code|mimo` 或 `handoff`；**zcode 仅 resume** |
+| **直接调用另一产品继续/审查** | `invoke --to dim|claude|codex|grok|kimi_code|mimo` 或 `handoff`；**zcode 仅 resume** |
 | 环境是否就绪 | `doctor` / `peers` |
 | 为什么这样定（考古） | **session-digger** `/recall`，本 skill 不答 |
 | Codex 多代理 fan-out / 执行图 | **codex-workflows** `/codex-workflows`，本 skill 不答 |
@@ -100,7 +100,7 @@ result: /path/to/result.json
 1. pack/resume/bridge/delegate **优先跑 CLI**，不要只凭记忆写交接文  
 2. resume 后：**文件与 git 是真源**，packet 是导航  
 3. 昂贵 delegate/handoff 前：`goal-lint` 或 `plan`；goal 建议带 `VERIFY:`  
-4. 可委派 peer：`claude` · `grok` · `kimi_code` · `mimo`（`mimo run`）；模型：`AGENT_RELAY_MIMO_MODEL`  
+4. 可委派 peer：`dim`（`dim exec`，默认模型 `AGENT_RELAY_DIM_MODEL=openrouter/meta/muse-ember-1.1:free`，内置 SQLite 锁退避重试） · `claude` · `codex`（`codex exec`） · `grok` · `kimi_code` · `mimo`（`mimo run`，`AGENT_RELAY_MIMO_MODEL`）  
 5. ZCode：仅 pack/resume（无 CLI invoke），不在一等 peer 中  
 6. 勿把密钥写入 packet  
 7. **反过度建设**：两行 proof / typo 用 quick + 小 peer，勿 `--deep`、勿多 peer 舰队  

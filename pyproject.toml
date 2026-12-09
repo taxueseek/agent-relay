@@ -1,6 +1,6 @@
 [project]
 name = "agent-relay"
-version = "0.1.4"
+version = "0.2.0"
 description = "Cross-product AI coding agent task handoff and delegation across Claude Code, Codex, Grok, Kimi, and MiMo."
 readme = "README.md"
 license = { file = "LICENSE" }

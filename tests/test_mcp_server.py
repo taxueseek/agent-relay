@@ -33,6 +33,7 @@ class TestAgentRelayMcp(unittest.TestCase):
                 "relay_pack",
                 "relay_resume",
                 "relay_job_status",
+                "relay_delegate",
             ],
         )
 

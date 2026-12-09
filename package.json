@@ -1,6 +1,6 @@
 {
   "name": "agent-relay",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "Cross-product AI coding agent task handoff and delegation (Claude Code, Codex, Grok Build, Kimi Code, MiMo, ZCode). Packs compact HANDOFF packets with VERIFY contracts. Zero pip dependencies.",
   "keywords": [
     "mcp",

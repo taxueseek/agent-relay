@@ -1,0 +1,20 @@
+{
+  "name": "agent-relay",
+  "displayName": "Agent Relay",
+  "version": "0.2.0",
+  "description": "Cross-agent handoff and delegation plugin + skill for Antigravity, Claude Code, Codex, Grok, Kimi Code, MiMo, and Dim.",
+  "author": {
+    "name": "taxueseek",
+    "url": "https://github.com/taxueseek"
+  },
+  "homepage": "https://github.com/taxueseek/agent-relay",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/taxueseek/agent-relay"
+  },
+  "suggestedPrompts": [
+    "用 agent-relay 检查本机可用的外部 Agent 列表",
+    "通过 agent-relay 委派 dim (Muse Ember 1.1) 或 Codex 审查当前改动",
+    "把当前会话打包成交接包，方便切到 Claude Code 继续"
+  ]
+}

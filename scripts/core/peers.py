@@ -58,6 +58,7 @@ PEER_BINARIES: dict[str, list[str]] = {
     "codex": ["codex"],
     "kimi_code": ["kimi", "kimi-cli"],
     "mimo": ["mimo", "mimocode"],
+    "dim": ["dim"],
 }
 
 # App-bundled zcode.cjs is experimental; invoke disabled unless env opt-in.
@@ -132,6 +133,10 @@ def probe_peer(peer_id: str) -> PeerStatus:
             if c.is_file() and os.access(c, os.X_OK):
                 bins.append(str(c))
                 break
+    if peer_id == "dim" and not bins:
+        c = Path.home() / ".local" / "bin" / "dim"
+        if c.is_file() and os.access(c, os.X_OK):
+            bins.append(str(c))
     present = bool(found) or bool(bins)
     # evidence if digger knows it or local markers exist
     digger_ids = digger_env_ids()
@@ -152,6 +157,8 @@ def probe_peer(peer_id: str) -> PeerStatus:
         notes = "sessions OK; invoke 默认关闭（无 PATH CLI）"
     elif peer_id == "mimo" and bins:
         notes = "mimocode CLI (mimo run)"
+    elif peer_id == "dim" and bins:
+        notes = "dim CLI (dim exec)"
     return PeerStatus(
         id=peer_id,
         present=present,

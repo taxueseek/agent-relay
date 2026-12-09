@@ -22,6 +22,7 @@ Typical use
 from __future__ import annotations
 
 import os
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -66,7 +67,10 @@ ENV_SPECS: tuple[EnvSpec, ...] = (
         ("~/.grok/sessions",),
         "jsonl",
         "url",
-        ("**/chat_history.jsonl",),
+        # Two shallow layouts: sessions root is <enc>/<sid>/chat_history.jsonl,
+        # a bound project dir is <sid>/chat_history.jsonl. Avoid ** so a count
+        # does not walk session payloads, locks, and attachments.
+        ("*/chat_history.jsonl", "*/*/chat_history.jsonl"),
         primary=True,
     ),
     EnvSpec(
@@ -186,10 +190,21 @@ def project_keys_for_env(env_id: str, project: Path) -> list[str]:
     return out
 
 
+# doctor/workspace call scan + map back to back. A 2s TTL collapses that
+# repeat walk without sticking in a long-lived MCP process.
+_COUNT_CACHE: dict[tuple[str, tuple[str, ...]], tuple[float, int, str | None]] = {}
+_COUNT_CACHE_TTL = 2.0
+
+
 def _count_sessions(dir_path: Path, globs: tuple[str, ...], cap: int = 500) -> tuple[int, Path | None]:
     """Return (count, newest_file)."""
     if not dir_path.is_dir():
         return 0, None
+    cache_key = (str(dir_path), globs)
+    now = time.time()
+    cached = _COUNT_CACHE.get(cache_key)
+    if cached and now - cached[0] < _COUNT_CACHE_TTL:
+        return cached[1], Path(cached[2]) if cached[2] else None
     files: list[Path] = []
     for g in globs:
         try:
@@ -215,8 +230,10 @@ def _count_sessions(dir_path: Path, globs: tuple[str, ...], cap: int = 500) -> t
         if len(cleaned) >= cap:
             break
     if not cleaned:
+        _COUNT_CACHE[cache_key] = (now, 0, None)
         return 0, None
     newest = max(cleaned, key=lambda p: p.stat().st_mtime)
+    _COUNT_CACHE[cache_key] = (now, len(cleaned), str(newest))
     return len(cleaned), newest
 
 

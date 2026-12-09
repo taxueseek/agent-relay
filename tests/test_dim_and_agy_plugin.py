@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -180,7 +181,67 @@ def test_elite_model_presets_and_alias_resolution():
     assert "--reasoning-effort medium" in grok_payload["output"]
     assert "--no-memory" in grok_payload["output"]
     assert "--no-subagents" in grok_payload["output"]
+    assert "--output-format json" in grok_payload["output"]
+    assert "--verbatim" in grok_payload["output"]
+    assert "--no-auto-update" in grok_payload["output"]
+    assert "--no-plan" in grok_payload["output"]
+    assert "--system-prompt-file" not in grok_payload["output"]
+    assert "--disallowed-tools" not in grok_payload["output"]
     assert "--add-dir" not in grok_payload["output"]
+
+
+def test_grok_lean_env_and_stdout_unwrap():
+    text, sid = inv.unwrap_grok_stdout(
+        '{"type":"result","result":"{\\"done\\":[\\"ok\\"]}","sessionId":"sess-1","text":"{\\"done\\":[\\"ok\\"]}"}'
+    )
+    assert sid == "sess-1"
+    assert "done" in text
+    assert inv.unwrap_grok_stdout("plain answer") == ("plain answer", "")
+
+    env = inv.grok_lean_env({"PATH": "/usr/bin"})
+    assert env["GROK_CURSOR_MCPS_ENABLED"] == "false"
+    assert env["GROK_DISABLE_AUTOUPDATER"] == "1"
+    overlay = json.loads(env["GROK_CONFIG"])
+    assert overlay["features"]["codebase_indexing"] is False
+    assert overlay["features"]["image_gen"] is False
+
+    kept = inv.grok_lean_env({"AGENT_RELAY_GROK_FULL": "1", "PATH": "/usr/bin"})
+    assert "GROK_CONFIG" not in kept
+
+    indexed = inv.grok_lean_env({"AGENT_RELAY_GROK_INDEX": "1"})
+    assert "codebase_indexing" not in json.loads(indexed["GROK_CONFIG"])["features"]
+
+    assert inv.grok_cold_lean({}) is False
+    assert inv.grok_cold_lean({"AGENT_RELAY_GROK_LEAN": "1"}) is True
+    assert inv.grok_cold_lean({"AGENT_RELAY_GROK_LEAN": "1", "AGENT_RELAY_GROK_FULL": "1"}) is False
+    child = inv.peer_subprocess_env("grok", Path("/tmp"), lean=True)
+    if "GROK_CONFIG" not in os.environ:
+        assert "GROK_CONFIG" not in child
+
+
+def test_grok_cold_lean_opt_in_flags():
+    env = os.environ.copy()
+    env["AGENT_RELAY_GROK_LEAN"] = "1"
+    out = subprocess.check_output(
+        [
+            sys.executable,
+            str(SCRIPTS_DIR / "relay_cli.py"),
+            "delegate",
+            "--to",
+            "grok",
+            "--model",
+            "grok-4.7",
+            "--task",
+            "ping",
+            "--dry-run",
+        ],
+        text=True,
+        env=env,
+    )
+    assert "--system-prompt-file" in out
+    assert "--disallowed-tools" in out
+    assert "image_gen" in out
+    assert "GenerateVideo" not in out
 
 
 def test_complexity_route_prefers_grok_for_review_and_debug():

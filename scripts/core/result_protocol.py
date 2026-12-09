@@ -247,8 +247,22 @@ def apply_delta_from_previous(
 
 
 def complexity_route(task: str, present: dict[str, Any]) -> dict[str, str]:
-    """Route by complexity: trivial→kimi/grok small; hard→claude."""
+    """Route by intent & complexity: review/debug→grok; trivial→kimi/mimo; hard→claude."""
     t = (task or "").lower()
+    review_debug_kw = (
+        "review",
+        "审查",
+        "挑刺",
+        "排障",
+        "debug",
+        "bug",
+        "报错",
+        "根因",
+        "反例",
+        "审计",
+        "复核",
+        "核验",
+    )
     trivial_kw = (
         "写文件",
         "两行",
@@ -275,8 +289,6 @@ def complexity_route(task: str, present: dict[str, Any]) -> dict[str, str]:
         "全量",
         "协议",
         "插件",
-        "review",
-        "审查",
     )
     score = 0
     for k in trivial_kw:
@@ -290,17 +302,25 @@ def complexity_route(task: str, present: dict[str, Any]) -> dict[str, str]:
     if len(t) > 200:
         score += 1
 
-    def has(p: str) -> bool:
-        return p in present and getattr(present[p], "present", True)
-
-    # present may be PeerStatus or dict
+    # present may be PeerStatus, dict, or bool
     def on(p: str) -> bool:
         v = present.get(p)
         if v is None:
             return False
         if hasattr(v, "present"):
             return bool(v.present)
-        return True
+        if isinstance(v, dict) and "present" in v:
+            return bool(v["present"])
+        return bool(v)
+
+    if any(k in t for k in review_debug_kw):
+        for cand in ("grok", "claude", "kimi_code", "mimo"):
+            if on(cand):
+                return {
+                    "recommended_peer": cand,
+                    "reason": "跨家族审查/排障任务，优先原生 Grok Build 防同源盲区",
+                    "complexity": "review_debug",
+                }
 
     if score <= -2:
         for cand in ("kimi_code", "mimo", "grok", "claude"):

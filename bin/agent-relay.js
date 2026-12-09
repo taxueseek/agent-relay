@@ -75,7 +75,7 @@ Requirements: Python 3.8+ (stdlib only, zero pip dependencies).`);
 }
 
 const CLI_SUBCOMMANDS = new Set([
-  'peers', 'doctor', 'envs', 'workspace', 'pack', 'resume', 'bridge',
+  'peers', 'models', 'doctor', 'envs', 'workspace', 'pack', 'resume', 'bridge',
   'suggest', 'invoke', 'job-status', 'goal-lint', 'plan', 'handoff',
   'delegate', 'init',
 ]);

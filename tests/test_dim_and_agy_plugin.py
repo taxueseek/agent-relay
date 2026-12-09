@@ -95,6 +95,26 @@ def test_dim_and_codex_dry_run_commands(tmp_path, monkeypatch):
         "-s",
     ]
 
+    monkeypatch.setenv("AGENT_RELAY_DOUBAO_MODEL", "person-step-5")
+    monkeypatch.setenv("AGENT_RELAY_DOUBAO_EFFORT", "high")
+    with mock.patch("core.invoke.resolve_binary", return_value="/usr/local/bin/doubao"):
+        res3 = inv.invoke_peer("doubao", pkt, pkt_dir, cwd=tmp_path, dry_run=True, wait=True)
+    assert res3.ok is True
+    assert res3.cmd[:12] == [
+        "/usr/local/bin/doubao",
+        "-C",
+        str(tmp_path),
+        "--model",
+        "person-step-5",
+        "--effort",
+        "high",
+        "--permission-mode",
+        "always_allow",
+        "--output-format",
+        "stream-json",
+        "-p",
+    ]
+
 
 def test_agy_plugin_layout_and_mcp_delegate_schema():
     plugin_json = json.loads((REPO_ROOT / "plugin.json").read_text(encoding="utf-8"))
@@ -112,3 +132,115 @@ def test_agy_plugin_layout_and_mcp_delegate_schema():
     assert "relay_delegate" in tool_names
     res = mcp_server.execute_tool("relay_delegate", {"to_peer": "", "task": ""})
     assert res["isError"] is True
+
+
+def test_elite_model_presets_and_alias_resolution():
+    from core import peers as peers_mod
+
+    free_rows = peers_mod.list_model_presets(tier="free")
+    primary_rows = peers_mod.list_model_presets(tier="primary")
+    assert {r["alias"] for r in free_rows} >= {"1.1", "hy4-free", "nemotron-550b", "flint-free"}
+    assert {r["alias"] for r in primary_rows} >= {"step-5", "qwen4-max", "m4", "glm-5.4", "grok-4.7"}
+
+    assert peers_mod.resolve_model_alias("1.1") == ("dim", "openrouter/meta/muse-ember-1.1:free", "high")
+    assert peers_mod.resolve_model_alias("hy4flash-free") == ("dim", "magpie/auto/hy4flash-free", "")
+    assert peers_mod.resolve_model_alias("step-5") == ("doubao", "person-step-5", "high")
+    assert peers_mod.resolve_model_alias("qwen4-max", peer="auto") == ("doubao", "person-qwen4-max", "high")
+    assert peers_mod.resolve_model_alias("grok-4.7") == ("grok", "grok-4.7", "medium")
+    # Unknown full model id passes through untouched
+    assert peers_mod.resolve_model_alias("openrouter/custom/model", peer="dim") == ("dim", "openrouter/custom/model", "")
+
+    # CLI models --json & MCP relay_delegate auto-routing dry-run
+    out = subprocess.check_output(
+        [sys.executable, str(SCRIPTS_DIR / "relay_cli.py"), "models", "--tier", "free", "--json"],
+        text=True,
+    )
+    data = json.loads(out)
+    assert len(data["models"]) == 4
+
+    dry = mcp_server.execute_tool(
+        "relay_delegate",
+        {"to_peer": "auto", "model": "hy4-free", "task": "ping", "dry_run": True},
+    )
+    assert dry["isError"] is False
+    payload = json.loads(dry["content"][0]["text"])
+    assert payload["peer"] == "dim"
+    assert payload["model"] == "magpie/auto/hy4flash-free"
+    assert "magpie" in payload["output"] and "auto/hy4flash-free" in payload["output"]
+
+    dry_grok = mcp_server.execute_tool(
+        "relay_delegate",
+        {"to_peer": "auto", "model": "grok-4.7", "mode": "review", "task": "审查 peers.py", "dry_run": True},
+    )
+    assert dry_grok["isError"] is False
+    grok_payload = json.loads(dry_grok["content"][0]["text"])
+    assert grok_payload["peer"] == "grok"
+    assert grok_payload["model"] == "grok-4.7"
+    assert "--model grok-4.7" in grok_payload["output"]
+    assert "--reasoning-effort medium" in grok_payload["output"]
+    assert "--no-memory" in grok_payload["output"]
+    assert "--no-subagents" in grok_payload["output"]
+    assert "--add-dir" not in grok_payload["output"]
+
+
+def test_complexity_route_prefers_grok_for_review_and_debug():
+    from core import result_protocol
+
+    present = {"claude": True, "grok": True, "kimi_code": True, "mimo": True}
+
+    r_review = result_protocol.complexity_route("帮我 review 一下 invoke.py 的边界条件", present)
+    assert r_review["recommended_peer"] == "grok"
+    assert r_review["complexity"] == "review_debug"
+
+    r_debug = result_protocol.complexity_route("排查这个偶发报错的根因", present)
+    assert r_debug["recommended_peer"] == "grok"
+    assert r_debug["complexity"] == "review_debug"
+
+    r_arch = result_protocol.complexity_route("重型多文件架构迁移设计", present)
+    assert r_arch["recommended_peer"] == "claude"
+    assert r_arch["complexity"] == "hard"
+
+    # Respect False / {"present": False} in present map (caught by Grok Build review)
+    r_offline = result_protocol.complexity_route("review 代码", {"grok": False, "claude": {"present": True}})
+    assert r_offline["recommended_peer"] == "claude"
+    r_dict_offline = result_protocol.complexity_route("review 代码", {"grok": {"present": False}, "kimi_code": True})
+    assert r_dict_offline["recommended_peer"] == "kimi_code"
+
+
+def test_suggest_to_peer_and_resolve_model_alias_edge_cases(monkeypatch):
+    from core import peers as peers_mod
+
+    def mk(pid: str, *, delegate: bool = True):
+        return peers_mod.PeerStatus(
+            id=pid,
+            present=True,
+            evidence=True,
+            resume=True,
+            pack=True,
+            delegate=delegate,
+            primary=pid in ("claude", "grok", "kimi_code"),
+            markers_found=[],
+            binaries_found=[f"/usr/bin/{pid}"] if delegate else [],
+        )
+
+    # 1) trivial task from kimi_code stays trivial-tier (mimo), not upgraded to claude
+    monkeypatch.setattr(peers_mod, "probe_all", lambda: [mk("claude"), mk("kimi_code"), mk("mimo")])
+    r1 = peers_mod.suggest_to_peer("改 typo 两行", from_peer="kimi_code")
+    assert r1["recommended_peer"] == "mimo"
+    assert r1["complexity"] == "trivial"
+
+    # 2) fallback prefers delegatable dim over pack-only zcode and never returns from_peer
+    monkeypatch.setattr(peers_mod, "probe_all", lambda: [mk("claude"), mk("zcode", delegate=False), mk("dim")])
+    r2 = peers_mod.suggest_to_peer("普通任务", from_peer="claude")
+    assert r2["recommended_peer"] == "dim"
+
+    # 3) only when from_peer is truly the sole peer does it return itself
+    monkeypatch.setattr(peers_mod, "probe_all", lambda: [mk("grok")])
+    r3 = peers_mod.suggest_to_peer("review 代码", from_peer="grok")
+    assert r3["recommended_peer"] == "grok"
+    assert r3["reason"] == "仅检测到该 peer"
+
+    # 4) resolve_model_alias normalizes peer case and prevents cross-peer model/effort bleed
+    assert peers_mod.resolve_model_alias("grok-4.7", peer="AUTO") == ("grok", "grok-4.7", "medium")
+    assert peers_mod.resolve_model_alias("grok-4.7", peer="Grok") == ("grok", "grok-4.7", "medium")
+    assert peers_mod.resolve_model_alias("grok-4.7", peer="doubao") == ("doubao", "grok-4.7", "")

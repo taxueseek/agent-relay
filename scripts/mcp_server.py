@@ -24,7 +24,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 from core.env_map import map_workspace, scan_environments  # noqa: E402
 from core.goal_lint import lint_goal  # noqa: E402
 from core.patterns import suggest_patterns  # noqa: E402
-from core.peers import probe_all, suggest_to_peer  # noqa: E402
+from core.peers import list_model_presets, probe_all, resolve_model_alias, suggest_to_peer  # noqa: E402
 from core.plan import plan_action  # noqa: E402
 
 VERSION = "0.2.0"
@@ -121,13 +121,13 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "relay_delegate",
-        "description": "Delegate a scoped task to another CLI agent peer (dim, claude, codex, grok, kimi_code, mimo) with optional VERIFY command.",
+        "description": "Delegate a scoped task to another CLI agent peer (dim, doubao, claude, codex, grok, kimi_code, mimo) with optional VERIFY command.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "to_peer": {
                     "type": "string",
-                    "description": "Target peer: dim, claude, codex, grok, kimi_code, or mimo",
+                    "description": "Target peer: auto, dim, doubao, claude, codex, grok, kimi_code, or mimo (use 'auto' with a preset model alias)",
                 },
                 "task": {"type": "string", "description": "Concrete task description (may include VERIFY: ...)"},
                 "mode": {
@@ -137,7 +137,11 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "model": {
                     "type": "string",
-                    "description": "Optional model override (for dim: 'provider/model_id', e.g. 'openrouter/meta/muse-ember-1.1:free'; for mimo: model id)",
+                    "description": "Model preset alias (free: 1.1, hy4-free, nemotron-550b, flint-free; primary: step-5, qwen4-max, m4, glm-5.4, kimi-3.1-fast, v4.1-fast, v4.1-flash, mimo-2.6-pro, grok-4.7) or full model id",
+                },
+                "effort": {
+                    "type": "string",
+                    "description": "Optional reasoning effort for peers that support it (doubao: low|medium|high|xhigh|max, default high)",
                 },
                 "cwd": {"type": "string", "description": "Working directory for the delegated task"},
                 "timeout": {"type": "integer", "description": "Timeout in seconds (default: 180)"},
@@ -211,7 +215,7 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
                 }
                 for r in rows
             ]
-            out: dict[str, Any] = {"peers": peers}
+            out: dict[str, Any] = {"peers": peers, "model_presets": list_model_presets()}
             task = str(args.get("task") or "").strip()
             if task:
                 out["suggested_peer"] = suggest_to_peer(task)
@@ -285,11 +289,26 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
                 return _ok({"raw": out})
 
         if name == "relay_delegate":
-            to_peer = str(args.get("to_peer") or "").strip()
+            to_peer = str(args.get("to_peer") or "auto").strip()
             task = str(args.get("task") or "").strip()
-            if not to_peer or not task:
-                return _err("'to_peer' and 'task' are required")
+            model = str(args.get("model") or "").strip()
+            effort = str(args.get("effort") or "").strip()
+            if not task:
+                return _err("'task' is required")
+            if model:
+                resolved_peer, resolved_model, default_effort = resolve_model_alias(model, peer=to_peer)
+                if to_peer in ("", "auto") and resolved_peer:
+                    to_peer = resolved_peer
+                model = resolved_model
+                if not effort and default_effort:
+                    effort = default_effort
+            if not to_peer or to_peer == "auto":
+                return _err("'to_peer' is required unless 'model' matches a known preset alias")
             cmd = ["delegate", "--to", to_peer, "--task", task]
+            if model:
+                cmd.extend(["--model", model])
+            if effort:
+                cmd.extend(["--effort", effort])
             if args.get("mode"):
                 cmd.extend(["--mode", str(args["mode"])])
             if args.get("cwd"):
@@ -299,16 +318,24 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
             if args.get("dry_run"):
                 cmd.append("--dry-run")
             extra_env: dict[str, str] = {}
-            model = str(args.get("model") or "").strip()
             if model:
                 if to_peer == "dim":
                     extra_env["AGENT_RELAY_DIM_MODEL"] = model
+                elif to_peer == "doubao":
+                    extra_env["AGENT_RELAY_DOUBAO_MODEL"] = model
+                elif to_peer == "grok":
+                    extra_env["AGENT_RELAY_GROK_MODEL"] = model
                 elif to_peer in ("mimo", "mimocode", "mimo_code"):
                     extra_env["AGENT_RELAY_MIMO_MODEL"] = model
+            if effort:
+                if to_peer == "doubao":
+                    extra_env["AGENT_RELAY_DOUBAO_EFFORT"] = effort
+                elif to_peer == "grok":
+                    extra_env["AGENT_RELAY_GROK_EFFORT"] = effort
             rc, out, err = _run_cli(cmd, cwd=args.get("cwd"), timeout=timeout + 15, extra_env=extra_env)
             if rc != 0:
                 return _err(err or out or f"relay_cli delegate exited {rc}")
-            return _ok({"status": "ok", "peer": to_peer, "output": out})
+            return _ok({"status": "ok", "peer": to_peer, "model": model, "output": out})
 
     except subprocess.TimeoutExpired:
         return _err(f"Tool '{name}' timed out")

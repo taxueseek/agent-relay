@@ -25,6 +25,7 @@ KNOWN_PEERS = (
     "workbuddy",
     "trae_cn",
     "dim",
+    "doubao",
     "reasonix",
 )
 
@@ -47,6 +48,10 @@ PEER_MARKERS: dict[str, list[Path]] = {
     "workbuddy": [Path.home() / ".workbuddy"],
     "trae_cn": [Path.home() / ".trae-cn"],
     "dim": [Path.home() / ".dim" / "memory", Path.home() / ".dim"],
+    "doubao": [
+        Path.home() / "Library" / "Application Support" / "doubao_cli",
+        Path.home() / ".local" / "bin" / "doubao",
+    ],
     "reasonix": [Path.home() / ".reasonix" / "sessions"],
 }
 
@@ -59,6 +64,7 @@ PEER_BINARIES: dict[str, list[str]] = {
     "kimi_code": ["kimi", "kimi-cli"],
     "mimo": ["mimo", "mimocode"],
     "dim": ["dim"],
+    "doubao": ["doubao"],
 }
 
 # App-bundled zcode.cjs is experimental; invoke disabled unless env opt-in.
@@ -137,6 +143,10 @@ def probe_peer(peer_id: str) -> PeerStatus:
         c = Path.home() / ".local" / "bin" / "dim"
         if c.is_file() and os.access(c, os.X_OK):
             bins.append(str(c))
+    if peer_id == "doubao" and not bins:
+        c = Path.home() / ".local" / "bin" / "doubao"
+        if c.is_file() and os.access(c, os.X_OK):
+            bins.append(str(c))
     present = bool(found) or bool(bins)
     # evidence if digger knows it or local markers exist
     digger_ids = digger_env_ids()
@@ -159,6 +169,8 @@ def probe_peer(peer_id: str) -> PeerStatus:
         notes = "mimocode CLI (mimo run)"
     elif peer_id == "dim" and bins:
         notes = "dim CLI (dim exec)"
+    elif peer_id == "doubao" and bins:
+        notes = "doubao CLI (doubao -p)"
     return PeerStatus(
         id=peer_id,
         present=present,
@@ -228,23 +240,46 @@ def detect_host_peer(cwd: Path | None = None) -> str:
 def suggest_to_peer(task: str = "", from_peer: str = "") -> dict[str, str]:
     from .result_protocol import complexity_route
 
+    from_norm = (from_peer or "").strip().lower()
     present = {p.id: p for p in probe_all() if p.present}
-    # complexity-first routing
-    cr = complexity_route(task, present)
+    other_present = {pid: st for pid, st in present.items() if pid != from_norm}
+
+    # complexity-first routing on peers excluding from_peer
+    cr = complexity_route(task, other_present if from_norm else present)
     rec = cr.get("recommended_peer") or "any"
-    if rec != from_peer and rec in present:
+    if rec != from_norm and rec in other_present:
         return {
             "recommended_peer": rec,
             "reason": cr.get("reason") or "",
             "complexity": cr.get("complexity") or "",
         }
-    # fallback: switch away from current
-    for cand in ("claude", "grok", "kimi_code", "zcode"):
-        if cand in present and cand != from_peer:
-            reason = "换环境续跑"
-            if cand == "zcode":
-                reason = "换环境续跑（zcode 仅 pack/resume）"
-            return {"recommended_peer": cand, "reason": reason, "complexity": cr.get("complexity") or ""}
+
+    # fallback: prefer delegatable peers first, zcode (pack/resume only) last
+    if other_present:
+        delegatable_order = ("claude", "grok", "dim", "doubao", "kimi_code", "mimo", "codex")
+        for cand in delegatable_order:
+            st = other_present.get(cand)
+            if st is not None and getattr(st, "delegate", True):
+                return {
+                    "recommended_peer": cand,
+                    "reason": "换环境续跑",
+                    "complexity": cr.get("complexity") or "",
+                }
+        for pid, st in other_present.items():
+            if getattr(st, "delegate", False):
+                return {
+                    "recommended_peer": pid,
+                    "reason": "换环境续跑",
+                    "complexity": cr.get("complexity") or "",
+                }
+        cand = "zcode" if "zcode" in other_present else next(iter(other_present))
+        reason = "换环境续跑（zcode 仅 pack/resume）" if cand == "zcode" else "换环境续跑（仅 pack/resume）"
+        return {
+            "recommended_peer": cand,
+            "reason": reason,
+            "complexity": cr.get("complexity") or "",
+        }
+
     if present:
         return {
             "recommended_peer": next(iter(present)),
@@ -252,3 +287,170 @@ def suggest_to_peer(task: str = "", from_peer: str = "") -> dict[str, str]:
             "complexity": cr.get("complexity") or "",
         }
     return {"recommended_peer": "any", "reason": "未探测到本地 peer", "complexity": "unknown"}
+
+
+# Curated elite model presets: free / limited-free elite + primary subscriptions.
+# Each entry maps human-friendly aliases to (peer, canonical_model_id, default_effort).
+MODEL_PRESETS: tuple[dict[str, Any], ...] = (
+    # ---- Free / Limited-Free Elite ----
+    {
+        "alias": "1.1",
+        "aliases": ("1.1", "muse-1.1", "muse1.1", "muse-ember-1.1", "ember-1.1"),
+        "tier": "free",
+        "peer": "dim",
+        "model": "openrouter/meta/muse-ember-1.1:free",
+        "effort": "high",
+        "role": "主力免费编码、指令遵循与测试循环（默认）",
+    },
+    {
+        "alias": "hy4-free",
+        "aliases": ("hy4-free", "hy4flash-free", "hy4"),
+        "tier": "free",
+        "peer": "dim",
+        "model": "magpie/auto/hy4flash-free",
+        "effort": "",
+        "role": "限免中文快跑、轻量推理与并发分流（经 Magpie）",
+    },
+    {
+        "alias": "nemotron-550b",
+        "aliases": ("nemotron-550b", "nemotron-ultra", "nemotron-free"),
+        "tier": "free",
+        "peer": "dim",
+        "model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+        "effort": "",
+        "role": "限免 550B 开源深度推理兜底",
+    },
+    {
+        "alias": "flint-free",
+        "aliases": ("flint-free", "flint-1.1", "flint"),
+        "tier": "free",
+        "peer": "dim",
+        "model": "commandcode/recursive/flint-v1.1:free",
+        "effort": "",
+        "role": "Command Code 独立免费执行备线",
+    },
+    # ---- Primary Subscriptions ----
+    {
+        "alias": "step-5",
+        "aliases": ("step-5", "step5", "doubao-step-5"),
+        "tier": "primary",
+        "peer": "doubao",
+        "model": "person-step-5",
+        "effort": "high",
+        "role": "中文自然写作、文章与文档创作（与 Gemini 搭配）",
+    },
+    {
+        "alias": "qwen4-max",
+        "aliases": ("qwen4-max", "qwen-4-max", "qwen4"),
+        "tier": "primary",
+        "peer": "doubao",
+        "model": "person-qwen4-max",
+        "effort": "high",
+        "role": "高难度算法、复杂架构与硬核重构",
+    },
+    {
+        "alias": "m4",
+        "aliases": ("m4", "minimax-m4", "minimax4"),
+        "tier": "primary",
+        "peer": "dim",
+        "model": "commandcode/minimax/minimax-m4",
+        "effort": "high",
+        "role": "长程多文件工程（1M 上下文 + 深度思考）",
+    },
+    {
+        "alias": "glm-5.4",
+        "aliases": ("glm-5.4", "glm54", "glm5.4"),
+        "tier": "primary",
+        "peer": "doubao",
+        "model": "person-glm-5-4",
+        "effort": "high",
+        "role": "长上下文代码与复杂工程补位",
+    },
+    {
+        "alias": "kimi-3.1-fast",
+        "aliases": ("kimi-3.1-fast", "kimi31-fast", "kimi-k3.1-fast"),
+        "tier": "primary",
+        "peer": "doubao",
+        "model": "person-kimi-k3-1-pro-highspeed-261111",
+        "effort": "high",
+        "role": "高速高质量编码与长文处理",
+    },
+    {
+        "alias": "v4.1-fast",
+        "aliases": ("v4.1-fast", "v41-fast", "deepseek-v4.1-fast"),
+        "tier": "primary",
+        "peer": "dim",
+        "model": "commandcode/deepseek/deepseek-v4.1-flash-fast",
+        "effort": "",
+        "role": "极速代码执行与批量机械修改",
+    },
+    {
+        "alias": "v4.1-flash",
+        "aliases": ("v4.1-flash", "v4.1", "v41", "deepseek-v4.1-flash"),
+        "tier": "primary",
+        "peer": "dim",
+        "model": "openrouter/deepseek/deepseek-v4.1-flash",
+        "effort": "",
+        "role": "中文工程方案细化与均衡推理",
+    },
+    {
+        "alias": "mimo-2.6-pro",
+        "aliases": ("mimo-2.6-pro", "mimo26", "mimo-pro"),
+        "tier": "primary",
+        "peer": "dim",
+        "model": "commandcode/xiaomi/mimo-v2.6-pro",
+        "effort": "",
+        "role": "大输出代码生成与重构",
+    },
+    {
+        "alias": "grok-4.7",
+        "aliases": ("grok-4.7", "grok47", "grok-47"),
+        "tier": "primary",
+        "peer": "grok",
+        "model": "grok-4.7",
+        "effort": "medium",
+        "role": "跨家族代码审查、挑刺与疑难排障（原生 Grok Build，防同源盲区）",
+    },
+)
+
+
+def _normalize_alias_key(raw: str) -> str:
+    return (raw or "").strip().lower().replace("_", "-").replace(" ", "-")
+
+
+def list_model_presets(tier: str = "") -> list[dict[str, Any]]:
+    """Return curated model presets, optionally filtered by tier ('free' or 'primary')."""
+    t = (tier or "").strip().lower()
+    out: list[dict[str, Any]] = []
+    for item in MODEL_PRESETS:
+        if t and item["tier"] != t:
+            continue
+        out.append({
+            "alias": item["alias"],
+            "tier": item["tier"],
+            "peer": item["peer"],
+            "model": item["model"],
+            "effort": item["effort"],
+            "role": item["role"],
+        })
+    return out
+
+
+def resolve_model_alias(spec: str, peer: str = "") -> tuple[str, str, str]:
+    """Resolve a preset alias into (peer, canonical_model_id, default_effort).
+
+    Matches a preset only when `peer` is empty, 'auto' (case-insensitive), or matches
+    the preset's own peer. Otherwise returns (normalized_peer, raw_spec, "") so model
+    ids and effort settings never bleed across incompatible peers.
+    """
+    norm_peer = (peer or "").strip().lower()
+    raw = (spec or "").strip()
+    if not raw:
+        return norm_peer, "", ""
+    key = _normalize_alias_key(raw)
+    for item in MODEL_PRESETS:
+        if key == item["alias"] or key in item["aliases"]:
+            if not norm_peer or norm_peer == "auto" or norm_peer == item["peer"]:
+                return item["peer"], item["model"], item["effort"]
+            return norm_peer, raw, ""
+    return norm_peer, raw, ""

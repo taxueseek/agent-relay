@@ -196,12 +196,55 @@ def mimo_default_model() -> str:
 
 
 DIM_DEFAULT_MODEL = "openrouter/meta/muse-ember-1.1:free"
+DOUBAO_DEFAULT_MODEL = "person-step-5"
+DOUBAO_DEFAULT_EFFORT = "high"
+GROK_DEFAULT_MODEL = "grok-4.7"
+GROK_DEFAULT_EFFORT = "medium"
 
 
 def dim_default_model() -> str:
-    """Model spec for dim exec: env AGENT_RELAY_DIM_MODEL > default."""
+    """Model spec for dim exec: env AGENT_RELAY_DIM_MODEL > default (supports preset aliases)."""
+    from .peers import resolve_model_alias
+
     env = (os.environ.get("AGENT_RELAY_DIM_MODEL") or "").strip()
-    return env or DIM_DEFAULT_MODEL
+    if not env:
+        return DIM_DEFAULT_MODEL
+    _, resolved, _ = resolve_model_alias(env, peer="dim")
+    return resolved or DIM_DEFAULT_MODEL
+
+
+def doubao_default_model() -> str:
+    """Model id for doubao CLI: env AGENT_RELAY_DOUBAO_MODEL > default (supports preset aliases)."""
+    from .peers import resolve_model_alias
+
+    env = (os.environ.get("AGENT_RELAY_DOUBAO_MODEL") or "").strip()
+    if not env:
+        return DOUBAO_DEFAULT_MODEL
+    _, resolved, _ = resolve_model_alias(env, peer="doubao")
+    return resolved or DOUBAO_DEFAULT_MODEL
+
+
+def doubao_default_effort() -> str:
+    """Reasoning effort for doubao CLI: env AGENT_RELAY_DOUBAO_EFFORT > high."""
+    env = (os.environ.get("AGENT_RELAY_DOUBAO_EFFORT") or "").strip()
+    return env or DOUBAO_DEFAULT_EFFORT
+
+
+def grok_default_model() -> str:
+    """Model id for native grok CLI: env AGENT_RELAY_GROK_MODEL > grok-4.7 (supports preset aliases)."""
+    from .peers import resolve_model_alias
+
+    env = (os.environ.get("AGENT_RELAY_GROK_MODEL") or "").strip()
+    if not env:
+        return GROK_DEFAULT_MODEL
+    _, resolved, _ = resolve_model_alias(env, peer="grok")
+    return resolved or GROK_DEFAULT_MODEL
+
+
+def grok_default_effort() -> str:
+    """Reasoning effort for native grok CLI: env AGENT_RELAY_GROK_EFFORT > high."""
+    env = (os.environ.get("AGENT_RELAY_GROK_EFFORT") or "").strip()
+    return env or GROK_DEFAULT_EFFORT
 
 
 def split_dim_model(spec: str) -> tuple[str, str]:
@@ -213,6 +256,104 @@ def split_dim_model(spec: str) -> tuple[str, str]:
     return parts[0].strip(), parts[1].strip()
 
 
+def _run_doubao_stream(
+    cmd: list[str],
+    *,
+    cwd: str,
+    timeout: int,
+    env: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    """Run doubao -p --output-format stream-json and terminate cleanly after final reply.
+
+    doubao CLI 2.39.x sometimes keeps im_stream open after SSE_REPLY_END (type=2)
+    instead of exiting. Collecting text_delta events and stopping cleanly once the
+    turn finishes prevents hanging until timeout.
+    """
+    import selectors
+
+    proc = subprocess.Popen(
+        cmd,
+        cwd=cwd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+        env=env,
+    )
+    assert proc.stdout is not None and proc.stderr is not None
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ, "stdout")
+    sel.register(proc.stderr, selectors.EVENT_READ, "stderr")
+
+    text_parts: list[str] = []
+    raw_out: list[str] = []
+    raw_err: list[str] = []
+    deadline = time.time() + timeout
+    reply_end_at: float | None = None
+    got_result = False
+
+    try:
+        while sel.get_map():
+            now = time.time()
+            if now >= deadline:
+                proc.kill()
+                proc.wait(timeout=5)
+                raise subprocess.TimeoutExpired(cmd, timeout, "".join(raw_out), "".join(raw_err))
+            if reply_end_at is not None and now - reply_end_at >= 2.0:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=5)
+                break
+            wait_s = min(0.5, deadline - now)
+            for key, _ in sel.select(timeout=wait_s):
+                line = key.fileobj.readline()
+                if not line:
+                    sel.unregister(key.fileobj)
+                    continue
+                if key.data == "stdout":
+                    raw_out.append(line)
+                    s = line.strip()
+                    if s.startswith("{"):
+                        try:
+                            ev = json.loads(s)
+                            etype = ev.get("type")
+                            if etype == "stream_event":
+                                delta = (ev.get("event") or {}).get("delta") or {}
+                                if delta.get("type") == "text_delta" and delta.get("text"):
+                                    text_parts.append(str(delta["text"]))
+                                    reply_end_at = None
+                            elif etype == "result":
+                                got_result = True
+                                if isinstance(ev.get("result"), str) and not text_parts:
+                                    text_parts.append(ev["result"])
+                                reply_end_at = time.time()
+                        except Exception:
+                            pass
+                else:
+                    raw_err.append(line)
+                    if '"eventName":"SSE_REPLY_END"' in line and '"type":2' in line:
+                        reply_end_at = time.time()
+                    elif '"eventName":"SSE_STREAM_MSG_NOTIFY"' in line:
+                        reply_end_at = None
+    finally:
+        sel.close()
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+
+    rc = 0 if (got_result or (reply_end_at is not None and text_parts)) else (proc.returncode or 0)
+    stdout_text = "".join(text_parts) if text_parts else "".join(raw_out)
+    return subprocess.CompletedProcess(cmd, rc, stdout_text, "".join(raw_err))
+
+
 def _run_subprocess_with_retry(
     peer: str,
     cmd: list[str],
@@ -222,12 +363,15 @@ def _run_subprocess_with_retry(
     env: dict[str, str],
     max_retries: int = 4,
 ) -> subprocess.CompletedProcess[str]:
-    """Run peer subprocess; retry dim SQLite lock contention with exponential backoff."""
+    """Run peer subprocess; handle doubao stream exit and dim SQLite lock retry."""
+    if peer == "doubao" and "--output-format" in cmd and "stream-json" in cmd:
+        return _run_doubao_stream(cmd, cwd=cwd, timeout=timeout, env=env)
     attempt = 0
     while True:
         proc = subprocess.run(
             cmd,
             cwd=cwd,
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -399,6 +543,9 @@ def peer_resume_cmd(peer: str, session_id: str) -> str:
     if peer == "codex":
         binary = resolve_binary("codex") or "codex"
         return f"{binary} exec resume {session_id}"
+    if peer == "doubao":
+        binary = resolve_binary("doubao") or "doubao"
+        return f"{binary} --resume {session_id}"
     return f"{peer} --resume {session_id}"
 
 
@@ -521,6 +668,7 @@ def resolve_binary(peer: str, *, force_zcode: bool = False) -> str | None:
         "kimi_code": ["kimi", "kimi-cli"],
         "mimo": ["mimo", "mimocode"],
         "dim": ["dim"],
+        "doubao": ["doubao"],
     }
     # prefer explicit install locations first for kimi
     if peer == "kimi_code":
@@ -539,6 +687,10 @@ def resolve_binary(peer: str, *, force_zcode: bool = False) -> str | None:
                 return str(c)
     if peer == "dim":
         c = Path.home() / ".local" / "bin" / "dim"
+        if c.is_file() and os.access(c, os.X_OK):
+            return str(c)
+    if peer == "doubao":
+        c = Path.home() / ".local" / "bin" / "doubao"
         if c.is_file() and os.access(c, os.X_OK):
             return str(c)
     for name in mapping.get(peer, [peer]):
@@ -1041,10 +1193,16 @@ def invoke_peer(
             turns = int(max_turns or 8)
             if lean:
                 turns = min(turns, 8)
+            grok_model = grok_default_model()
+            grok_effort = grok_default_effort()
+            # Note: native grok headless rejects --add-dir ("additionalDirectories is not supported");
+            # rely on --cwd and cwd/.relay/HANDOFF.md instead.
             cmd = [
                 binary,
                 "--cwd",
                 str(cwd),
+                "--model",
+                grok_model,
                 "--always-approve",
                 "--permission-mode",
                 "bypassPermissions",
@@ -1053,8 +1211,10 @@ def invoke_peer(
                 "--max-turns",
                 str(turns),
             ]
+            if grok_effort:
+                cmd.extend(["--reasoning-effort", grok_effort])
             if lean:
-                cmd.append("--minimal")
+                cmd.extend(["--no-memory", "--no-subagents"])
         elif peer == "zcode":
             cmd = [
                 *_zcode_cmd_prefix(binary),
@@ -1131,6 +1291,22 @@ def invoke_peer(
                 "--skip-git-repo-check",
                 "-s",
                 "workspace-write",
+                prompt,
+            ]
+        elif peer == "doubao":
+            cmd = [
+                binary,
+                "-C",
+                str(cwd),
+                "--model",
+                doubao_default_model(),
+                "--effort",
+                doubao_default_effort(),
+                "--permission-mode",
+                "always_allow",
+                "--output-format",
+                "stream-json",
+                "-p",
                 prompt,
             ]
         else:

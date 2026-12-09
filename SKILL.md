@@ -16,6 +16,7 @@ version: 0.2.0
 ```bash
 RELAY=~/.agents/skills/agent-relay/scripts/relay_cli.py
 python3 "$RELAY" peers
+python3 "$RELAY" models [--tier free|primary] [--json]  # 查看内置限免精锐与主力模型预设
 python3 "$RELAY" envs                         # 本机有哪些 Agent 环境
 python3 "$RELAY" workspace --project /path    # 任意工作区 → 各环境落盘目录
 python3 "$RELAY" doctor                       # 含 workspace map
@@ -31,7 +32,8 @@ python3 "$RELAY" suggest [--task TEXT]   # peer 推荐 + harness pattern
 python3 "$RELAY" invoke --to dim|claude|codex|grok|kimi_code|mimo [--wait] [--visible] [--full-context]
 python3 "$RELAY" job-status [--packet latest] [--json] [--verbose]
 python3 "$RELAY" handoff --to claude --goal "… VERIFY: test -f path && rg -q TOK path" [--wait] [--visible]
-python3 "$RELAY" delegate --to dim --task "写文件 X 内容 Y VERIFY: test -f X && rg -q Y X" [--mode implement|review|fix] [--strict-goal] [--visible]
+python3 "$RELAY" delegate --to auto --model 1.1 --task "写文件 X 内容 Y VERIFY: test -f X && rg -q Y X" [--mode implement|review|fix] [--strict-goal] [--visible]
+# 支持模型简称：限免(1.1 / hy4-free / nemotron-550b / flint-free) · 主力(step-5 / qwen4-max / m4 / glm-5.4 / kimi-3.1-fast / v4.1-fast / mimo-2.6-pro / grok-4.7)
 # goal 建议带 VERIFY: 可脚本验收；结束后读 result.json 一屏回执
 # 可见终端默认 Ghostty；zcode 无 CLI invoke
 # 评估（按项目 cwd 探测会话；无硬编码用户路径；mac/linux/win）：

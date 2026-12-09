@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -53,7 +54,9 @@ from core.peers import (  # noqa: E402
     PRIMARY_PEERS,
     digger_env_ids,
     detect_host_peer,
+    list_model_presets,
     probe_all,
+    resolve_model_alias,
     suggest_to_peer,
 )
 from core.synthesize import merge_bridge_sources, synthesize  # noqa: E402
@@ -688,6 +691,20 @@ def cmd_handoff(args: argparse.Namespace) -> int:
     return cmd_invoke(inv)
 
 
+def cmd_models(args: argparse.Namespace) -> int:
+    """List curated free/limited-free elite and primary subscription model presets."""
+    tier = (getattr(args, "tier", "") or "").strip().lower()
+    rows = list_model_presets(tier=tier)
+    if getattr(args, "json", False):
+        print(json.dumps({"models": rows}, ensure_ascii=False, indent=2))
+        return 0
+    print(f"{'ALIAS':<15} {'TIER':<8} {'PEER':<8} {'MODEL':<48} ROLE")
+    for r in rows:
+        eff = f" [{r['effort']}]" if r.get("effort") else ""
+        print(f"{r['alias']:<15} {r['tier']:<8} {r['peer']:<8} {r['model']:<48} {r['role']}{eff}")
+    return 0
+
+
 def cmd_delegate(args: argparse.Namespace) -> int:
     """Delegate a task to another agent (subordinate pattern), wait, report result.
 
@@ -695,9 +712,30 @@ def cmd_delegate(args: argparse.Namespace) -> int:
     Returns structured result lines for the calling agent to consume.
     """
     cwd = Path(args.cwd).resolve() if getattr(args, "cwd", None) else Path.cwd()
+    model_arg = (getattr(args, "model", "") or "").strip()
+    effort_arg = (getattr(args, "effort", "") or "").strip()
     to_peer = (args.to_peer or "").lower().strip()
-    if not to_peer:
-        print("ERROR: --to peer required (claude|grok|kimi_code|…)", file=sys.stderr)
+    if model_arg:
+        resolved_peer, resolved_model, default_effort = resolve_model_alias(model_arg, peer=to_peer or "auto")
+        if (not to_peer or to_peer == "auto") and resolved_peer:
+            to_peer = resolved_peer
+        if to_peer == "dim" and resolved_model:
+            os.environ["AGENT_RELAY_DIM_MODEL"] = resolved_model
+        elif to_peer == "doubao" and resolved_model:
+            os.environ["AGENT_RELAY_DOUBAO_MODEL"] = resolved_model
+        elif to_peer == "grok" and resolved_model:
+            os.environ["AGENT_RELAY_GROK_MODEL"] = resolved_model
+        elif to_peer in ("mimo", "mimocode", "mimo_code") and resolved_model:
+            os.environ["AGENT_RELAY_MIMO_MODEL"] = resolved_model
+        if not effort_arg and default_effort:
+            effort_arg = default_effort
+    if effort_arg:
+        if to_peer == "doubao":
+            os.environ["AGENT_RELAY_DOUBAO_EFFORT"] = effort_arg
+        elif to_peer == "grok":
+            os.environ["AGENT_RELAY_GROK_EFFORT"] = effort_arg
+    if not to_peer or to_peer == "auto":
+        print("ERROR: --to peer required (dim|doubao|claude|codex|grok|kimi_code|mimo), or pass a preset --model alias", file=sys.stderr)
         return 2
     if to_peer == "kimi":
         to_peer = "kimi_code"
@@ -791,6 +829,7 @@ def cmd_delegate(args: argparse.Namespace) -> int:
         print(f"  HINT: python3 {SKILL_ROOT / 'scripts' / 'relay_cli.py'} resume {pkt['id']}")
         return 127
 
+    dry_run = bool(getattr(args, "dry_run", False))
     t0 = __import__("time").time()
     result = invoke_peer(
         to_peer, pkt, out,
@@ -799,13 +838,16 @@ def cmd_delegate(args: argparse.Namespace) -> int:
         extra=f"委派任务：{task}",
         timeout=int(args.timeout or 300),
         max_turns=int(args.max_turns) if args.max_turns is not None else 6,
-        dry_run=False,
+        dry_run=dry_run,
         visible=bool(getattr(args, "visible", False)),
         marker=f"agent-relay-delegate-{pkt['id']}",
         force_zcode=False,
         wait=True,
         lean=True,
     )
+    if dry_run:
+        print(result.summary)
+        return 0 if result.ok else 1
     duration = round(__import__("time").time() - t0, 2)
 
     # 3. parse result.json for structured report
@@ -901,6 +943,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("peers", help="Probe local agent products")
+
+    p_models = sub.add_parser("models", help="List curated free/limited-free elite and primary model presets")
+    p_models.add_argument("--tier", choices=("free", "primary"), default="", help="Filter by tier")
+    p_models.add_argument("--json", action="store_true", help="JSON output")
     p_doc = sub.add_parser("doctor", help="Health check + workspace env map")
     p_doc.add_argument("--cwd", default=None, help="workspace to map (default: cwd)")
 
@@ -1050,8 +1096,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ho.add_argument("--cwd", default=None)
 
     p_del = sub.add_parser("delegate", help="Delegate task to subordinate agent (wait+result)")
-    p_del.add_argument("--to", dest="to_peer", required=True, help="target peer (claude|grok|kimi_code|…)")
+    p_del.add_argument("--to", dest="to_peer", default="auto", help="target peer (auto|dim|doubao|claude|codex|grok|kimi_code|mimo)")
     p_del.add_argument("--task", required=True, help="task description (becomes goal + VERIFY)")
+    p_del.add_argument("--model", default="", help="model preset alias (e.g. 1.1, hy4-free, step-5, qwen4-max, m4, grok-4.7) or full model id")
+    p_del.add_argument("--effort", default="", help="reasoning effort override (e.g. low|medium|high|xhigh|max for doubao)")
+    p_del.add_argument("--dry-run", action="store_true", help="print peer command without invoking")
     p_del.add_argument("--from", dest="from_peer", default="auto", help="source peer override")
     p_del.add_argument("--session", default=None, help="session path")
     p_del.add_argument("--mode", default="implement", choices=("continue", "review", "implement", "fix"))
@@ -1078,6 +1127,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     dispatch = {
         "peers": cmd_peers,
+        "models": cmd_models,
         "envs": cmd_envs,
         "workspace": cmd_workspace,
         "pack": cmd_pack,

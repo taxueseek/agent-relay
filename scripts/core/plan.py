@@ -59,12 +59,15 @@ def plan_action(
     if contract.get("grade") != "ready":
         risks.append("goal 未 hardened：建议先 goal-lint 再真跑")
 
+    scale = contract.get("scale") or "standard"
+    turns_by_scale = {"quick": 6, "standard": 12, "deep": 20}
+    timeout_by_scale = {"quick": 180, "standard": 300, "deep": 600}
     est = {
         "pack_evidence": "cheap" if action != "bridge" else "medium",
         "peer_tokens": "none (plan only)",
-        "suggested_budget": "short" if contract.get("scale") == "quick" else "medium",
-        "suggested_timeout_sec": 120 if contract.get("scale") == "quick" else 300,
-        "suggested_max_turns": 4 if contract.get("scale") == "quick" else 8,
+        "suggested_budget": "short" if scale == "quick" else "medium",
+        "suggested_timeout_sec": timeout_by_scale.get(scale, 300),
+        "suggested_max_turns": turns_by_scale.get(scale, 12),
     }
 
     return {

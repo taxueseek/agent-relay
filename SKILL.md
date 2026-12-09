@@ -32,7 +32,7 @@ python3 "$RELAY" suggest [--task TEXT]   # peer 推荐 + harness pattern
 python3 "$RELAY" invoke --to dim|claude|codex|grok|kimi_code|mimo [--wait] [--visible] [--full-context]
 python3 "$RELAY" job-status [--packet latest] [--json] [--verbose]
 python3 "$RELAY" handoff --to claude --goal "… VERIFY: test -f path && rg -q TOK path" [--wait] [--visible]
-python3 "$RELAY" delegate --to auto --model 1.1 --task "写文件 X 内容 Y VERIFY: test -f X && rg -q Y X" [--mode implement|review|fix] [--strict-goal] [--visible]
+python3 "$RELAY" delegate --to auto --model 1.1 --task "写文件 X 内容 Y VERIFY: test -f X && rg -q Y X" [--mode implement|review|fix] [--verify-retries 1] [--strict-goal] [--visible]
 # 支持模型简称：限免(1.1 / hy4-free / nemotron-550b / flint-free) · 主力(step-5 / qwen4-max / m4 / glm-5.4 / kimi-3.1-fast / v4.1-fast / mimo-2.6-pro / grok-4.7)
 # goal 建议带 VERIFY: 可脚本验收；结束后读 result.json 一屏回执
 # 可见终端默认 Ghostty；zcode 无 CLI invoke
@@ -102,10 +102,11 @@ result: /path/to/result.json
 1. pack/resume/bridge/delegate **优先跑 CLI**，不要只凭记忆写交接文  
 2. resume 后：**文件与 git 是真源**，packet 是导航  
 3. 昂贵 delegate/handoff 前：`goal-lint` 或 `plan`；goal 建议带 `VERIFY:`  
-4. 可委派 peer：`dim`（`dim exec`，默认模型 `AGENT_RELAY_DIM_MODEL=openrouter/meta/muse-ember-1.1:free`，内置 SQLite 锁退避重试） · `claude` · `codex`（`codex exec`） · `grok` · `kimi_code` · `mimo`（`mimo run`，`AGENT_RELAY_MIMO_MODEL`）  
-5. ZCode：仅 pack/resume（无 CLI invoke），不在一等 peer 中  
-6. 勿把密钥写入 packet  
-7. **反过度建设**：两行 proof / typo 用 quick + 小 peer，勿 `--deep`、勿多 peer 舰队  
+4. 可委派 peer：`dim`（`dim exec`，默认模型 `AGENT_RELAY_DIM_MODEL=openrouter/meta/muse-ember-1.1:free`，内置 SQLite 锁退避重试） · `claude` · `codex`（`codex exec`） · `grok` · `kimi_code` · `mimo`（`mimo run`，`AGENT_RELAY_MIMO_MODEL`）
+5. **Grok**：默认走缓存友好的 headless（`--output-format json`、`--verbatim`、`--no-auto-update`、`--no-plan`、`--no-memory`、`--no-subagents`），不改 system prompt、不改工具表、不写 `~/.grok/config.toml`，这样能接上本机已经暖好的前缀缓存。JSON 回执里直接取 `sessionId`，同步路径不再为找会话多等一轮扫描。大仓库上不要加 `--add-dir`。冷启动（没有暖进程、要砍代码索引和 Cursor/Claude 兼容扫描）设 `AGENT_RELAY_GROK_LEAN=1`。`AGENT_RELAY_GROK_FULL=1` 或 `--full-context` 关掉这份裁剪。  
+6. ZCode：仅 pack/resume（无 CLI invoke），不在一等 peer 中  
+7. 勿把密钥写入 packet  
+8. **反过度建设**：两行 proof / typo 用 quick + 小 peer，勿 `--deep`、勿多 peer 舰队  
 
 ## 模式卡片（`suggest` 会附带）
 

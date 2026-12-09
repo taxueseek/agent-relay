@@ -135,7 +135,7 @@ def parse_one_screen_result(stdout: str) -> dict[str, Any]:
             except json.JSONDecodeError:
                 continue
     # 三行报告 heuristic
-    done, files, open_items = [], [], []
+    done, files, open_items, friction = [], [], [], []
     for line in text.splitlines():
         s = line.strip()
         if re.match(r"^(做了什么|done)\s*[:：]", s, re.I):
@@ -145,9 +145,11 @@ def parse_one_screen_result(stdout: str) -> dict[str, Any]:
             files.extend([x.strip() for x in re.split(r"[,，;；]", rest) if x.strip()][:8])
         if re.match(r"^(未决|open)\s*[:：]", s, re.I):
             open_items.append(re.sub(r"^(未决|open)\s*[:：]\s*", "", s, flags=re.I)[:200])
-    if done or files:
+        if re.match(r"^(环境问题|friction|blocker)\s*[:：]", s, re.I):
+            friction.append(re.sub(r"^(环境问题|friction|blocker)\s*[:：]\s*", "", s, flags=re.I)[:200])
+    if done or files or friction:
         return _normalize_result(
-            {"done": done, "files": files, "open": open_items, "verify": "unknown"},
+            {"done": done, "files": files, "open": open_items, "friction": friction, "verify": "unknown"},
             source="three_line",
         )
     # fallback: first 400 chars as summary
@@ -168,6 +170,7 @@ def _normalize_result(data: dict[str, Any], source: str) -> dict[str, Any]:
         "done": list(data.get("done") or [])[:12],
         "files": list(data.get("files") or data.get("files_changed") or [])[:20],
         "open": list(data.get("open") or data.get("open_items") or [])[:12],
+        "friction": list(data.get("friction") or data.get("blockers") or [])[:12],
         "verify": data.get("verify") or data.get("verification") or "unknown",
         "source": source,
     }
@@ -193,6 +196,7 @@ def write_result_json(
         "done": parsed.get("done") or [],
         "files": parsed.get("files") or [],
         "open": parsed.get("open") or [],
+        "friction": parsed.get("friction") or [],
         "verify": verify,
         "parse_source": parsed.get("source") or "",
         "created_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
@@ -349,28 +353,16 @@ def complexity_route(task: str, present: dict[str, Any]) -> dict[str, str]:
 
 
 def mode_instruction(mode: str, lean: bool = True) -> str:
+    """Goal-oriented mode scope (JSON output contract lives once in build_handoff_prompt)."""
     mode = (mode or "continue").lower()
     if mode == "implement":
-        base = (
-            "实现模式：最小 diff；禁止大范围探索/全仓搜索；"
-            "最多 Read primary 中的文件；完成后输出一屏 JSON："
-            '{"done":[],"files":[],"open":[],"verify":"pass|fail|unknown"}'
-        )
+        base = "实现模式：保持 diff 聚焦 goal；以 primary 为起点按需读取相关文件，完成并运行 verify_cmd。"
     elif mode == "review":
-        base = (
-            "审查模式：只读；最多 1-3 条问题；禁止改业务代码（除非阻塞 bug）；"
-            '输出 JSON：{"done":["审查结论"],"files":[],"open":[],"verify":"unknown"}'
-        )
+        base = "审查模式：只读审查，聚焦高信号问题（1-3 条），不改业务代码。"
     elif mode == "fix":
-        base = (
-            "修复模式：只改与 bug 相关文件；先复现再改；"
-            '输出 JSON：{"done":[],"files":[],"open":[],"verify":"pass|fail"}'
-        )
+        base = "修复模式：定位根因并做聚焦修复，运行 verify_cmd 验证。"
     else:
-        base = (
-            "继续模式：按 goal/next 推进；"
-            '结束输出 JSON：{"done":[],"files":[],"open":[],"verify":"unknown"}'
-        )
+        base = "继续模式：按 goal 与 next 推进至完成标准。"
     if lean:
-        base += " 禁止冗长复述背景。"
+        base += " 回答保持精简。"
     return base

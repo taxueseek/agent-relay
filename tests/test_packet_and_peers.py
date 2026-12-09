@@ -416,5 +416,136 @@ class TestEnvMapWorkspace(unittest.TestCase):
                 self.assertIn(resolved.get("source"), ("native", "explicit"))
 
 
+class TestUnhobbleHarness(unittest.TestCase):
+    def test_prompt_dedup_resource_signals_and_no_boosters(self):
+        from core.invoke import build_handoff_prompt
+        from core.packet import empty_packet
+
+        with tempfile.TemporaryDirectory() as td:
+            pdir = Path(td)
+            pkt = empty_packet(goal="实现 X 功能", from_peer="claude", to_peer="grok")
+            pkt["verify_cmd"] = "pytest -q"
+            pkt["files"]["primary"] = ["src/a.py"]
+            pkt["next_actions"] = ["修改 src/a.py"]
+
+            prompt = build_handoff_prompt(
+                pkt, pdir, "implement", timeout=300, max_turns=12, lean=True
+            )
+            self.assertIn("budget: timeout=300s, max_turns=12", prompt)
+            self.assertIn('"friction":[]', prompt)
+            # JSON schema must appear exactly once (no duplicate between mode_instruction and prompt)
+            self.assertEqual(prompt.count('"verify":"pass|fail|unknown"'), 1)
+            # No prescriptive boosters or arbitrary read-only-primary shackles
+            self.assertNotIn("最多 Read primary", prompt)
+            self.assertNotIn("结束必须", prompt)
+            self.assertNotIn("强制纪律", prompt)
+
+    def test_max_turns_not_silently_clamped_in_lean_mode(self):
+        from core.invoke import invoke_peer
+        from core.packet import empty_packet, save_packet
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            pdir = Path(td) / "pkt"
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            pkt = empty_packet(goal="多步重构", from_peer="grok", to_peer="claude")
+            save_packet(pdir, pkt)
+            with mock.patch("core.invoke.resolve_binary", return_value="/usr/bin/true"):
+                res = invoke_peer(
+                    "claude", pkt, pdir, cwd=ws, max_turns=16, dry_run=True, lean=True
+                )
+            self.assertTrue(res.ok)
+            idx = res.cmd.index("--max-turns")
+            self.assertEqual(res.cmd[idx + 1], "16")
+
+    def test_friction_roundtrip_result_and_job_digest(self):
+        from core.job_protocol import format_job_digest, inspect_packet_job
+        from core.result_protocol import parse_one_screen_result, write_result_json
+
+        with tempfile.TemporaryDirectory() as td:
+            pdir = Path(td)
+            stdout = (
+                '```json\n'
+                '{"done":["ran check"],"files":["a.py"],"open":[],"friction":["missing .env token"],"verify":"fail"}\n'
+                '```'
+            )
+            parsed = parse_one_screen_result(stdout)
+            self.assertEqual(parsed["friction"], ["missing .env token"])
+            write_result_json(
+                pdir,
+                peer="dim",
+                parsed=parsed,
+                verify={"cmd": "true", "result": "pass", "exit_code": 0},
+                duration_sec=1.2,
+            )
+            digest = inspect_packet_job(pdir)
+            self.assertEqual(digest["friction"], ["missing .env token"])
+            txt = format_job_digest(digest)
+            self.assertIn("friction: missing .env token", txt)
+
+    def test_verify_retries_feeds_failure_and_recovers(self):
+        import os
+        import stat
+        from core.invoke import invoke_peer
+        from core.packet import empty_packet, save_packet
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            ws.mkdir()
+            pdir = Path(td) / "pkt"
+            target = ws / "out.txt"
+            # Mock peer script: first call writes "bad", retry call sees "Verification failed" and writes "OK_TOKEN"
+            mock_peer = Path(td) / "mock_peer.py"
+            mock_peer.write_text(
+                f"#!{sys.executable}\n"
+                "import json, sys\n"
+                "from pathlib import Path\n"
+                "prompt = sys.argv[-1]\n"
+                f"target = Path({json.dumps(str(target))})\n"
+                "if 'Verification failed' in prompt:\n"
+                "    target.write_text('OK_TOKEN\\n', encoding='utf-8')\n"
+                "    print(json.dumps({'done':['fixed on retry'],'files':['out.txt'],'open':[],'friction':[],'verify':'pass'}))\n"
+                "else:\n"
+                "    target.write_text('BAD\\n', encoding='utf-8')\n"
+                "    print(json.dumps({'done':['first try'],'files':['out.txt'],'open':[],'friction':[],'verify':'unknown'}))\n",
+                encoding="utf-8",
+            )
+            os.chmod(mock_peer, stat.S_IRWXU)
+
+            vcmd = (
+                f"{sys.executable} -c "
+                + json.dumps(
+                    f"from pathlib import Path; import sys; "
+                    f"t=Path({str(target)!r}).read_text(); "
+                    f"sys.exit(0 if 'OK_TOKEN' in t else 1)"
+                )
+            )
+            pkt = empty_packet(goal="写入 OK_TOKEN", from_peer="claude", to_peer="dim")
+            pkt["verify_cmd"] = vcmd
+            save_packet(pdir, pkt)
+
+            with mock.patch("core.invoke.resolve_binary", return_value=str(mock_peer)):
+                res = invoke_peer(
+                    "dim",
+                    pkt,
+                    pdir,
+                    cwd=ws,
+                    wait=True,
+                    timeout=60,
+                    verify_retries=1,
+                )
+            self.assertTrue(res.ok)
+            rj = json.loads((pdir / "result.json").read_text(encoding="utf-8"))
+            self.assertEqual(rj["status"], "verified_pass")
+            self.assertEqual(rj["done"], ["fixed on retry"])
+            self.assertEqual(target.read_text(encoding="utf-8").strip(), "OK_TOKEN")
+            # Confirm retry prompt artifact was persisted
+            retry_prompts = list((pdir / "invoke").glob("*.retry1.prompt.md"))
+            self.assertEqual(len(retry_prompts), 1)
+            self.assertIn("Verification failed", retry_prompts[0].read_text(encoding="utf-8"))
+
+
 if __name__ == "__main__":
     unittest.main()

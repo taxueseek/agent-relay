@@ -145,6 +145,7 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "cwd": {"type": "string", "description": "Working directory for the delegated task"},
                 "timeout": {"type": "integer", "description": "Timeout in seconds (default: 180)"},
+                "verify_retries": {"type": "integer", "description": "Bounded retries on verify_cmd failure (0-2, default: 0)"},
                 "dry_run": {"type": "boolean", "description": "Print command without invoking peer"},
             },
             "required": ["to_peer", "task"],
@@ -315,6 +316,9 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
                 cmd.extend(["--cwd", str(args["cwd"])])
             timeout = int(args.get("timeout") or 180)
             cmd.extend(["--timeout", str(timeout)])
+            vretries = int(args.get("verify_retries") or 0)
+            if vretries > 0:
+                cmd.extend(["--verify-retries", str(min(vretries, 2))])
             if args.get("dry_run"):
                 cmd.append("--dry-run")
             extra_env: dict[str, str] = {}

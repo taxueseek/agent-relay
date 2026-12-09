@@ -105,6 +105,7 @@ def inspect_packet_job(packet_dir: Path) -> dict[str, Any]:
         "done": result.get("done") or [],
         "files": result.get("files") or [],
         "open": result.get("open") or [],
+        "friction": result.get("friction") or [],
         "result_status": result.get("status") or "",
         "paths": {
             "packet": str(packet_path) if packet_path.exists() else "",
@@ -136,6 +137,8 @@ def format_job_digest(d: dict[str, Any]) -> str:
         lines.append(f"files: {' '.join(str(x) for x in d['files'][:8])}")
     if d.get("open"):
         lines.append(f"open: {'; '.join(str(x) for x in d['open'][:3])}")
+    if d.get("friction"):
+        lines.append(f"friction: {'; '.join(str(x) for x in d['friction'][:3])}")
     paths = d.get("paths") or {}
     if paths.get("result"):
         lines.append(f"result_json: {paths['result']}")

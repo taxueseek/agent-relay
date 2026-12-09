@@ -242,9 +242,134 @@ def grok_default_model() -> str:
 
 
 def grok_default_effort() -> str:
-    """Reasoning effort for native grok CLI: env AGENT_RELAY_GROK_EFFORT > high."""
+    """Reasoning effort for native grok CLI: env AGENT_RELAY_GROK_EFFORT > medium."""
     env = (os.environ.get("AGENT_RELAY_GROK_EFFORT") or "").strip()
     return env or GROK_DEFAULT_EFFORT
+
+
+_GROK_TRUTHY = {"1", "true", "yes", "on"}
+
+# Process-local only. These do not write ~/.grok/config.toml.
+_GROK_LEAN_ENV = {
+    "GROK_DISABLE_AUTOUPDATER": "1",
+    "GROK_WORKFLOWS": "0",
+    "GROK_MEMORY": "0",
+    "GROK_LSP_TOOLS": "0",
+    "GROK_AUTO_WAKE": "0",
+    "GROK_SESSION_RECAP": "0",
+    "GROK_SESSION_SEARCH": "0",
+    "GROK_TITLE_REFRESH": "0",
+    "GROK_FEEDBACK_ENABLED": "0",
+    "GROK_VOICE_MODE": "0",
+    "GROK_CLOUD_AGENTS": "0",
+    "GROK_CAMPAIGNS": "0",
+    "GROK_MCP_AUTO_RESTART": "0",
+    "GROK_MCP_STARTUP_TIMEOUT_SECS": "8",
+    "GROK_CURSOR_MCPS_ENABLED": "false",
+    "GROK_CLAUDE_MCPS_ENABLED": "false",
+    "GROK_CURSOR_SKILLS_ENABLED": "false",
+    "GROK_CLAUDE_SKILLS_ENABLED": "false",
+    "GROK_CURSOR_HOOKS_ENABLED": "false",
+    "GROK_CLAUDE_HOOKS_ENABLED": "false",
+    "GROK_CURSOR_RULES_ENABLED": "false",
+    "GROK_CLAUDE_RULES_ENABLED": "false",
+    "GROK_MANAGED_MCPS_ENABLED": "false",
+}
+
+_GROK_LEAN_FEATURES = {
+    "codebase_indexing": False,
+    "lsp_tools": False,
+    "image_gen": False,
+    "video_gen": False,
+    "mcp_liveness_watchers": False,
+    "mcp_auto_restart": False,
+    "auto_wake": False,
+    "session_recap": False,
+    "session_search": False,
+    "voice_mode": False,
+    "telemetry": False,
+    "cloud_agents": False,
+    "feedback": False,
+}
+
+GROK_LEAN_SYSTEM_PROMPT = """You are a headless coding agent launched by agent-relay.
+The user message is the whole task. Finish it with files and shell in the working directory.
+Stay on that task. Do not spawn subagents.
+When you finish, print one JSON object and nothing after it:
+{"done":["..."],"files":["..."],"open":[],"verify":"pass|fail|unknown"}
+"""
+
+
+def _grok_flag_on(env: dict[str, str], name: str) -> bool:
+    return (env.get(name) or "").strip().lower() in _GROK_TRUTHY
+
+
+def grok_lean_env(base: dict[str, str] | None = None) -> dict[str, str]:
+    """Env for one grok child. Caller overrides win. AGENT_RELAY_GROK_FULL=1 keeps the parent env."""
+    env = dict(base if base is not None else os.environ)
+    if _grok_flag_on(env, "AGENT_RELAY_GROK_FULL"):
+        return env
+    for key, value in _GROK_LEAN_ENV.items():
+        env.setdefault(key, value)
+    features = dict(_GROK_LEAN_FEATURES)
+    if _grok_flag_on(env, "AGENT_RELAY_GROK_INDEX"):
+        features.pop("codebase_indexing", None)
+    overlay_features = features
+    existing = (env.get("GROK_CONFIG") or "").strip()
+    if existing:
+        try:
+            current = json.loads(existing)
+        except json.JSONDecodeError:
+            current = None
+        if isinstance(current, dict):
+            prior = current.get("features")
+            merged = dict(overlay_features)
+            if isinstance(prior, dict):
+                merged.update(prior)
+            current["features"] = merged
+            env["GROK_CONFIG"] = json.dumps(current, separators=(",", ":"))
+    else:
+        env["GROK_CONFIG"] = json.dumps({"features": overlay_features}, separators=(",", ":"))
+    return env
+
+
+def grok_cold_lean(env: dict[str, str] | None = None) -> bool:
+    """Cold-start profile. Off by default: a warm Grok leader already cached the stock prompt and tool list."""
+    src = env if env is not None else os.environ
+    if _grok_flag_on(src, "AGENT_RELAY_GROK_FULL"):
+        return False
+    return _grok_flag_on(src, "AGENT_RELAY_GROK_LEAN")
+
+
+def peer_subprocess_env(peer: str, packet_dir: Path, *, lean: bool) -> dict[str, str]:
+    env = {**os.environ, "AGENT_RELAY_PACKET": str(packet_dir)}
+    if (peer or "").lower().strip() == "grok" and lean and grok_cold_lean(env):
+        env = grok_lean_env(env)
+    return env
+
+
+def unwrap_grok_stdout(stdout: str) -> tuple[str, str]:
+    """Split grok --output-format json into (assistant text, session id).
+
+    Plain text and any other JSON object are returned unchanged with an empty id.
+    """
+    raw = stdout or ""
+    stripped = raw.strip()
+    if not stripped.startswith("{"):
+        return raw, ""
+    try:
+        data = json.loads(stripped)
+    except json.JSONDecodeError:
+        return raw, ""
+    if not isinstance(data, dict):
+        return raw, ""
+    session_id = str(data.get("sessionId") or data.get("session_id") or "")
+    if data.get("type") != "result" and not session_id:
+        return raw, ""
+    text = data.get("result")
+    if not isinstance(text, str):
+        text = data.get("text") if isinstance(data.get("text"), str) else ""
+    return text, session_id
 
 
 def split_dim_model(spec: str) -> tuple[str, str]:
@@ -741,6 +866,53 @@ def _cmd_for_log(cmd: list[str]) -> list[str]:
     return out
 
 
+def _format_budget_line(timeout: int | None, max_turns: int | None) -> str:
+    parts = []
+    if timeout is not None and timeout > 0:
+        parts.append(f"timeout={int(timeout)}s")
+    if max_turns is not None and max_turns > 0:
+        parts.append(f"max_turns={int(max_turns)}")
+    if not parts:
+        return ""
+    return f"budget: {', '.join(parts)} (pace work to finish and run verify_cmd within budget)\n"
+
+
+def _build_verify_retry_prompt(
+    goal: str,
+    verify: dict[str, Any],
+    attempt: int,
+    max_retries: int,
+    remaining_timeout: int,
+) -> str:
+    stdout_snip = (verify.get("stdout") or "").strip()[:400]
+    stderr_snip = (verify.get("stderr") or "").strip()[:400]
+    note = (verify.get("note") or "").strip()
+    lines = [
+        f"Verification failed (retry {attempt}/{max_retries}, remaining_timeout={remaining_timeout}s).",
+        f"goal: {goal}",
+        f"verify_cmd: {verify.get('cmd') or ''}",
+        f"exit_code: {verify.get('exit_code')}",
+    ]
+    if note:
+        lines.append(f"note: {note}")
+    if stdout_snip:
+        lines.append(f"stdout:\n{stdout_snip}")
+    if stderr_snip:
+        lines.append(f"stderr:\n{stderr_snip}")
+    lines.append(
+        'Fix the specific failure above, re-run verify_cmd, and end with JSON: '
+        '{"done":[],"files":[],"open":[],"friction":[],"verify":"pass|fail|unknown"}'
+    )
+    return "\n".join(lines)
+
+
+def _cmd_with_prompt(
+    cmd: list[str], old_prompt: str, new_prompt: str, prompt_file: Path
+) -> list[str]:
+    prompt_file.write_text(new_prompt, encoding="utf-8")
+    return [new_prompt if arg == old_prompt else arg for arg in cmd]
+
+
 def build_handoff_prompt(
     pkt: dict[str, Any],
     packet_dir: Path,
@@ -749,6 +921,8 @@ def build_handoff_prompt(
     *,
     local_handoff: Path | None = None,
     lean: bool = True,
+    timeout: int | None = None,
+    max_turns: int | None = None,
 ) -> str:
     """Build callee prompt. lean=True (default): short, pointer-heavy, low token tax."""
     handoff_path = packet_dir / "HANDOFF.md"
@@ -776,34 +950,36 @@ def build_handoff_prompt(
                 bits.append(f"{Path(fp['path']).name}:{fp.get('sha256','')[:8]}")
         if bits:
             fp_line = "fingerprints: " + ", ".join(bits) + "\n"
+    budget_line = _format_budget_line(timeout, max_turns)
 
     if lean:
         return (
             f"agent-relay 接手 mode={mode}。{mode_instr}\n"
             f"goal: {pkt.get('goal')}\n"
             f"verify_cmd: {vcmd or '(none — still report JSON)'}\n"
+            f"{budget_line}"
             f"HANDOFF: {read_handoff}\n"
             f"packet: {packet_dir / 'packet.json'}\n"
             f"primary:\n{primary_block}\n"
             f"{fp_line}"
             f"next:\n" + "\n".join(f"- {a}" for a in nexts) + "\n"
             f"extra: {extra_s or '(无)'}\n"
-            f"结束必须输出一屏 JSON："
-            f'{{"done":[],"files":[],"open":[],"verify":"pass|fail|unknown"}}'
+            f"output JSON (report env/task blockers in friction if any): "
+            f'{{"done":[],"files":[],"open":[],"friction":[],"verify":"pass|fail|unknown"}}'
         )
 
     return f"""你正在通过 agent-relay 从另一个 Agent 接手任务（mode={mode}）。
 
-## 强制纪律
-1. 先 Read 接力文件与 primary 文件，再动手。
-2. 文件与 git 是真源；HANDOFF 是导航。
-3. 不要向用户复述背景；直接推进。
-4. {mode_instr}
-5. 结束时用简短条目报告：做了什么 / 改了哪些路径 / 未决。
+## 上下文与完成标准
+1. 文件与 git 是真源；HANDOFF 与 primary 是起点，按需读取相关文件。
+2. {mode_instr}
+3. {budget_line.strip() or '合理分配步骤，完成目标并验证。'}
+4. 结束时输出一屏 JSON（环境/任务阻塞写入 friction）：{{"done":[],"files":[],"open":[],"friction":[],"verify":"pass|fail|unknown"}}
 
 ## 接力包
 - packet_id: {pkt.get('id')}
 - goal: {pkt.get('goal')}
+- verify_cmd: {vcmd or '(none)'}
 - from → to: {(pkt.get('routing') or {}).get('from_peer')} → {(pkt.get('routing') or {}).get('to_peer')}
 - HANDOFF 路径: {read_handoff}
 - 全局 HANDOFF: {handoff_path}
@@ -817,8 +993,6 @@ def build_handoff_prompt(
 
 ## 额外指令
 {extra_s or '(无)'}
-
-请立即开始：先 Read `{read_handoff}`，再执行。
 """
 
 
@@ -894,12 +1068,14 @@ def run_async_job(job_path: str | Path) -> int:
             cmd,
             cwd=str(cwd),
             timeout=timeout,
-            env={**os.environ, "AGENT_RELAY_PACKET": str(packet_dir)},
+            env=peer_subprocess_env(peer, packet_dir, lean=bool(job.get("lean", True))),
         )
-        stdout_path.write_text(proc.stdout or "", encoding="utf-8")
+        raw_stdout = proc.stdout or ""
+        text_out, grok_sid = unwrap_grok_stdout(raw_stdout) if peer == "grok" else (raw_stdout, "")
+        stdout_path.write_text(raw_stdout, encoding="utf-8")
         stderr_path.write_text(proc.stderr or "", encoding="utf-8")
         duration = time.time() - t0
-        summary = (proc.stdout or "").strip()
+        summary = text_out.strip()
         if len(summary) > 2000:
             summary = summary[:2000] + "\n…(truncated)"
         session_id, resume_cmd = "", ""
@@ -910,16 +1086,17 @@ def run_async_job(job_path: str | Path) -> int:
                 packet_dir=packet_dir,
                 started_unix=started_unix,
                 marker=marker,
-                stdout=proc.stdout or "",
+                stdout=text_out,
                 summary=summary,
                 visible=visible,
+                known_session_id=grok_sid,
             )
         # one-screen result + local verify_cmd
         try:
             pkt = load_packet(packet_dir / "packet.json")
         except Exception:
             pkt = {}
-        parsed = parse_one_screen_result(proc.stdout or "")
+        parsed = parse_one_screen_result(text_out)
         vcmd = (pkt or {}).get("verify_cmd") or extract_verify_cmd(str((pkt or {}).get("goal") or ""))
         verify = run_verify(vcmd, cwd=cwd)
         result_path = write_result_json(
@@ -1009,46 +1186,56 @@ def _surface_session(
     stdout: str,
     summary: str,
     visible: bool,
+    known_session_id: str = "",
 ) -> tuple[str, str, str]:
     """Return (session_id, resume_cmd, summary_with_hints)."""
     if peer == "kimi":
         peer = "kimi_code"
-    time.sleep(0.35)
     hit = None
-    if peer == "zcode":
-        hit = find_zcode_session_after(started_after_unix=started_unix - 5, marker=marker or "agent-relay")
-    elif peer == "claude":
-        hit = find_claude_session_after(
-            cwd=cwd, started_after_unix=started_unix - 5, marker=marker or "agent-relay"
-        )
-    elif peer == "kimi_code":
-        sid = parse_kimi_session_from_stdout(stdout)
-        if sid:
-            hit = {
-                "id": sid,
-                "title": "kimi-code headless",
-                "path": "",
-                "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                "modified": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            }
-        else:
-            hit = find_kimi_session_after(
-                started_after_unix=started_unix - 5, marker=marker or "agent-relay"
+    if known_session_id:
+        hit = {
+            "id": known_session_id,
+            "title": f"{peer} headless",
+            "path": "",
+            "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "modified": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        }
+    else:
+        time.sleep(0.35)
+        if peer == "zcode":
+            hit = find_zcode_session_after(started_after_unix=started_unix - 5, marker=marker or "agent-relay")
+        elif peer == "claude":
+            hit = find_claude_session_after(
+                cwd=cwd, started_after_unix=started_unix - 5, marker=marker or "agent-relay"
             )
-    elif peer == "mimo":
-        sid = parse_mimo_session_from_text(stdout)
-        if sid:
-            hit = {
-                "id": sid,
-                "title": "mimocode headless",
-                "path": "",
-                "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
-                "modified": time.strftime("%Y-%m-%dT%H:%M:%S"),
-            }
-        else:
-            hit = find_mimo_session_after(
-                started_after_unix=started_unix - 5, marker=marker or "agent-relay"
-            )
+        elif peer == "kimi_code":
+            sid = parse_kimi_session_from_stdout(stdout)
+            if sid:
+                hit = {
+                    "id": sid,
+                    "title": "kimi-code headless",
+                    "path": "",
+                    "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    "modified": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                }
+            else:
+                hit = find_kimi_session_after(
+                    started_after_unix=started_unix - 5, marker=marker or "agent-relay"
+                )
+        elif peer == "mimo":
+            sid = parse_mimo_session_from_text(stdout)
+            if sid:
+                hit = {
+                    "id": sid,
+                    "title": "mimocode headless",
+                    "path": "",
+                    "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                    "modified": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                }
+            else:
+                hit = find_mimo_session_after(
+                    started_after_unix=started_unix - 5, marker=marker or "agent-relay"
+                )
     if not hit:
         return "", "", summary
     session_id = hit["id"]
@@ -1083,13 +1270,14 @@ def invoke_peer(
     mode: str = "continue",
     extra: str = "",
     timeout: int = 600,
-    max_turns: int | None = 8,
+    max_turns: int | None = 12,
     dry_run: bool = False,
     visible: bool = False,
     marker: str = "agent-relay",
     force_zcode: bool = False,
     wait: bool = False,
     lean: bool = True,
+    verify_retries: int = 0,
 ) -> InvokeResult:
     t0 = time.time()
     started_unix = time.time()
@@ -1134,7 +1322,14 @@ def invoke_peer(
 
         local_handoff = _mirror_handoff_into_cwd(cwd, packet_dir)
         prompt = build_handoff_prompt(
-            pkt, packet_dir, mode, extra, local_handoff=local_handoff, lean=lean
+            pkt,
+            packet_dir,
+            mode,
+            extra,
+            local_handoff=local_handoff,
+            lean=lean,
+            timeout=timeout,
+            max_turns=max_turns,
         )
         out_dir = packet_dir / "invoke"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -1169,9 +1364,7 @@ def invoke_peer(
         empty_skills = _empty_skills_dir()
         if peer == "claude":
             display_name = f"agent-relay-{pkt.get('id', 'session')}"
-            turns = int(max_turns or 8)
-            if lean:
-                turns = min(turns, 8)
+            turns = int(max_turns or 12)
             cmd = [
                 binary,
                 "-p",
@@ -1190,13 +1383,11 @@ def invoke_peer(
             for d in add_dirs:
                 cmd.extend(["--add-dir", d])
         elif peer == "grok":
-            turns = int(max_turns or 8)
-            if lean:
-                turns = min(turns, 8)
+            turns = int(max_turns or 12)
             grok_model = grok_default_model()
             grok_effort = grok_default_effort()
-            # Note: native grok headless rejects --add-dir ("additionalDirectories is not supported");
-            # rely on --cwd and cwd/.relay/HANDOFF.md instead.
+            # Omit --add-dir. Extra directories widen project discovery, and on a
+            # large repo that scan dominates startup. Handoff lives in cwd/.relay.
             cmd = [
                 binary,
                 "--cwd",
@@ -1208,13 +1399,32 @@ def invoke_peer(
                 "bypassPermissions",
                 "--prompt-file",
                 str(prompt_file),
+                "--output-format",
+                "json",
+                "--verbatim",
+                "--no-auto-update",
                 "--max-turns",
                 str(turns),
             ]
             if grok_effort:
                 cmd.extend(["--reasoning-effort", grok_effort])
             if lean:
-                cmd.extend(["--no-memory", "--no-subagents"])
+                cmd.extend(["--no-memory", "--no-subagents", "--no-plan"])
+                # Cold profile changes the prompt and tool schema, so it misses the
+                # warm prefix cache. Opt in when no Grok process is already hot.
+                if grok_cold_lean():
+                    if _grok_flag_on(os.environ, "AGENT_RELAY_GROK_NO_WEB"):
+                        cmd.append("--disable-web-search")
+                    if not _grok_flag_on(os.environ, "AGENT_RELAY_GROK_STOCK_PROMPT"):
+                        system_file = out_dir / "grok-lean-system.md"
+                        system_file.write_text(GROK_LEAN_SYSTEM_PROMPT, encoding="utf-8")
+                        cmd.extend(["--system-prompt-file", str(system_file)])
+                    cmd.extend(
+                        [
+                            "--disallowed-tools",
+                            "image_gen,image_edit,image_to_video,reference_to_video,GenerateImage,workflow",
+                        ]
+                    )
         elif peer == "zcode":
             cmd = [
                 *_zcode_cmd_prefix(binary),
@@ -1413,12 +1623,14 @@ def invoke_peer(
             cmd,
             cwd=str(cwd),
             timeout=timeout,
-            env={**os.environ, "AGENT_RELAY_PACKET": str(packet_dir)},
+            env=peer_subprocess_env(peer, packet_dir, lean=lean),
         )
         duration = time.time() - t0
-        stdout_path.write_text(proc.stdout or "", encoding="utf-8")
+        raw_stdout = proc.stdout or ""
+        text_out, grok_sid = unwrap_grok_stdout(raw_stdout) if peer == "grok" else (raw_stdout, "")
+        stdout_path.write_text(raw_stdout, encoding="utf-8")
         stderr_path.write_text(proc.stderr or "", encoding="utf-8")
-        summary = (proc.stdout or "").strip()
+        summary = text_out.strip()
         if len(summary) > 2000:
             summary = summary[:2000] + "\n…(truncated)"
         meta = {
@@ -1444,14 +1656,60 @@ def invoke_peer(
                 packet_dir=packet_dir,
                 started_unix=started_unix,
                 marker=marker or "agent-relay",
-                stdout=proc.stdout or "",
+                stdout=text_out,
                 summary=summary,
                 visible=visible,
+                known_session_id=grok_sid,
             )
 
-        parsed = parse_one_screen_result(proc.stdout or "")
+        parsed = parse_one_screen_result(text_out)
         vcmd = pkt.get("verify_cmd") or extract_verify_cmd(str(pkt.get("goal") or ""))
         verify = run_verify(vcmd, cwd=cwd)
+
+        # Bounded verification feedback loop: feed specific verify failure back to peer (max 2 retries)
+        max_vretries = max(0, min(int(verify_retries or 0), 2))
+        verify_attempts = 1
+        cur_prompt = prompt
+        cur_cmd = cmd
+        while (
+            verify.get("result") == "fail"
+            and verify_attempts <= max_vretries
+            and proc.returncode == 0
+        ):
+            remaining = int(timeout - (time.time() - t0))
+            if remaining < 15:
+                break
+            retry_prompt = _build_verify_retry_prompt(
+                str(pkt.get("goal") or ""),
+                verify,
+                verify_attempts,
+                max_vretries,
+                remaining,
+            )
+            (out_dir / f"{peer}-{ts}.retry{verify_attempts}.prompt.md").write_text(
+                retry_prompt, encoding="utf-8"
+            )
+            cur_cmd = _cmd_with_prompt(cur_cmd, cur_prompt, retry_prompt, prompt_file)
+            cur_prompt = retry_prompt
+            proc = _run_subprocess_with_retry(
+                peer,
+                cur_cmd,
+                cwd=str(cwd),
+                timeout=remaining,
+                env=peer_subprocess_env(peer, packet_dir, lean=lean),
+            )
+            duration = time.time() - t0
+            raw_stdout = proc.stdout or ""
+            text_out, _ = unwrap_grok_stdout(raw_stdout) if peer == "grok" else (raw_stdout, "")
+            stdout_path.write_text(raw_stdout, encoding="utf-8")
+            stderr_path.write_text(proc.stderr or "", encoding="utf-8")
+            summary = text_out.strip()
+            if len(summary) > 2000:
+                summary = summary[:2000] + "\n…(truncated)"
+            parsed = parse_one_screen_result(text_out)
+            verify = run_verify(vcmd, cwd=cwd)
+            verify_attempts += 1
+
         result_path = write_result_json(
             packet_dir,
             peer=peer,
@@ -1463,6 +1721,7 @@ def invoke_peer(
         )
         summary = (summary or "") + f"\n[RESULT] {result_path} verify={verify.get('result')}"
         meta["verify"] = verify
+        meta["verify_attempts"] = verify_attempts
         meta["result_json"] = str(result_path)
         meta_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 

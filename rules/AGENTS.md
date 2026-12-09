@@ -4,7 +4,7 @@ When the user asks to delegate a task to another CLI agent (`dim`, `doubao`, `cl
 
 1. Prefer `agent-relay` MCP tools (`relay_peers`, `relay_plan`, `relay_delegate`, `relay_pack`, `relay_resume`, `relay_job_status`) or `scripts/relay_cli.py` instead of ad-hoc shell invocations.
 2. For `dim` delegations, specify `model` as `provider/model_id` (default: `openrouter/meta/muse-ember-1.1:free`); SQLite lock retries are handled automatically.
-3. Always attach a machine-verifiable `VERIFY:` command for non-trivial code delegations, and never embed secrets in handoff packets.
+3. Attach a machine-verifiable `VERIFY:` command for non-trivial code delegations (optionally `--verify-retries 1` to feed specific verify failures back), check `result.json` (including `friction` for env blockers), and keep secrets out of handoff packets.
 
 ## Elite Model Routing (Free + Primary)
 
@@ -17,7 +17,7 @@ When the user asks to delegate a task to another CLI agent (`dim`, `doubao`, `cl
   - `Step 5` (natural Chinese writing/docs, paired with Gemini): `doubao` -> `person-step-5` (`effort: high`)
   - `Qwen 4 Max` / `M4` / `GLM 5.4` (heavy refactor & complex coding): `doubao` -> `person-qwen4-max` / `person-minimax-m4` / `person-glm-5-4` (`effort: high`), or `dim` -> `commandcode/minimax/minimax-m4`
   - `V4.1 Fast` / `Kimi 3.1 Fast` / `MiMo 2.6 Pro` (fast execution): `dim` -> `commandcode/deepseek/deepseek-v4.1-flash-fast`, `doubao` -> `person-kimi-k3-1-pro-highspeed-261111`, or `mimo` CLI
-  - `Grok 4.7` (cross-family code review, adversarial critique & root-cause debugging): native `grok` CLI -> `grok-4.7` (`effort: medium`, default; `--effort high` for deep hunts); `dim` -> `grok-build/grok-4.7` fallback only
+  - `Grok 4.7` (cross-family code review, adversarial critique & root-cause debugging): native `grok` CLI -> `grok-4.7` (`effort: medium`, default; `--effort high` for deep hunts). Delegate keeps the stock prompt and tool list so a warm Grok process can reuse its prefix cache, and reads `sessionId` from `--output-format json`. `AGENT_RELAY_GROK_LEAN=1` is the cold-start profile. `dim` -> `grok-build/grok-4.7` fallback only
 
 ## Plan-then-Delegate Workflow
 

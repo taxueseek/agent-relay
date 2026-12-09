@@ -590,13 +590,14 @@ def cmd_invoke(args: argparse.Namespace) -> int:
         mode=args.mode or "continue",
         extra=args.extra or "",
         timeout=int(args.timeout or 600),
-        max_turns=int(args.max_turns) if args.max_turns is not None else 8,
+        max_turns=int(args.max_turns) if args.max_turns is not None else 12,
         dry_run=bool(getattr(args, "cmd_only", False)),
         visible=bool(getattr(args, "visible", False)),
         marker=getattr(args, "marker", None) or "agent-relay",
         force_zcode=force_zcode,
         wait=wait,
         lean=lean,
+        verify_retries=int(getattr(args, "verify_retries", 0) or 0),
     )
     # redact prompt in printed cmd
     printable = result.to_dict()
@@ -679,7 +680,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         mode=args.mode or "continue",
         extra=args.extra or "",
         timeout=args.timeout or 600,
-        max_turns=args.max_turns if args.max_turns is not None else 8,
+        max_turns=args.max_turns if args.max_turns is not None else 12,
         cwd=args.cwd,
         cmd_only=False,
         visible=bool(getattr(args, "visible", False)),
@@ -687,6 +688,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         force_zcode=bool(getattr(args, "force_zcode", False)),
         wait=bool(getattr(args, "wait", False)),
         full_context=bool(getattr(args, "full_context", False)),
+        verify_retries=int(getattr(args, "verify_retries", 0) or 0),
     )
     return cmd_invoke(inv)
 
@@ -800,7 +802,7 @@ def cmd_delegate(args: argparse.Namespace) -> int:
     pkt["routing"]["from_peer"] = peer
     pkt["routing"]["to_peer"] = to_peer
     pkt["routing"]["handoff_phrase"] = (
-        f"委派任务：{task[:120]}. 完成后输出一屏 JSON 包含 done/files/open/verify."
+        f"委派任务：{task[:120]}. 完成后输出一屏 JSON 包含 done/files/open/friction/verify."
     )
     pkt["status"] = "delegated"
 
@@ -837,13 +839,14 @@ def cmd_delegate(args: argparse.Namespace) -> int:
         mode=args.mode or "implement",
         extra=f"委派任务：{task}",
         timeout=int(args.timeout or 300),
-        max_turns=int(args.max_turns) if args.max_turns is not None else 6,
+        max_turns=int(args.max_turns) if args.max_turns is not None else 12,
         dry_run=dry_run,
         visible=bool(getattr(args, "visible", False)),
         marker=f"agent-relay-delegate-{pkt['id']}",
         force_zcode=False,
         wait=True,
         lean=True,
+        verify_retries=int(getattr(args, "verify_retries", 0) or 0),
     )
     if dry_run:
         print(result.summary)
@@ -867,6 +870,7 @@ def cmd_delegate(args: argparse.Namespace) -> int:
     done_items = result_data.get("done") or []
     files_changed = result_data.get("files") or []
     open_items = result_data.get("open") or []
+    friction_items = result_data.get("friction") or []
 
     # 4. print structured result for the calling agent
     if result.ok and verify_result in ("pass", "verified_pass", "completed_unverified"):
@@ -882,6 +886,8 @@ def cmd_delegate(args: argparse.Namespace) -> int:
         print(f"files: {' '.join(files_changed[:8])}")
     if open_items:
         print(f"open: {'; '.join(open_items[:3])}")
+    if friction_items:
+        print(f"friction: {'; '.join(friction_items[:3])}")
     if result.session_id:
         print(f"session: {result.session_id}")
     print(f"result: {result_json_path}")
@@ -1019,7 +1025,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_inv.add_argument("--extra", default="", help="extra instruction for the callee")
     p_inv.add_argument("--timeout", type=int, default=600)
-    p_inv.add_argument("--max-turns", dest="max_turns", type=int, default=8)
+    p_inv.add_argument("--max-turns", dest="max_turns", type=int, default=12)
+    p_inv.add_argument("--verify-retries", dest="verify_retries", type=int, default=0, help="retry peer on verify_cmd fail (max 2)")
     p_inv.add_argument("--cmd-only", dest="cmd_only", action="store_true", help="dry-run: print cmd only")
     p_inv.add_argument(
         "--wait",
@@ -1087,6 +1094,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ho.add_argument("--extra", default="")
     p_ho.add_argument("--timeout", type=int, default=600)
     p_ho.add_argument("--max-turns", dest="max_turns", type=int, default=12)
+    p_ho.add_argument("--verify-retries", dest="verify_retries", type=int, default=0, help="retry peer on verify_cmd fail (max 2)")
     p_ho.add_argument("--visible", action="store_true")
     p_ho.add_argument("--marker", default="agent-relay-VISIBLE")
     p_ho.add_argument("--force-zcode", action="store_true")
@@ -1112,7 +1120,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="abort if goal-lint grade != ready",
     )
     p_del.add_argument("--timeout", type=int, default=300)
-    p_del.add_argument("--max-turns", type=int, default=6)
+    p_del.add_argument("--max-turns", type=int, default=12)
+    p_del.add_argument("--verify-retries", dest="verify_retries", type=int, default=0, help="retry peer on verify_cmd fail (max 2)")
     p_del.add_argument("--visible", action="store_true", help="open visible terminal window")
     p_del.add_argument("--cwd", default=None)
 

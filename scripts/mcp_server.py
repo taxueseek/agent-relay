@@ -331,6 +331,8 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
                     extra_env["AGENT_RELAY_GROK_MODEL"] = model
                 elif to_peer in ("mimo", "mimocode", "mimo_code"):
                     extra_env["AGENT_RELAY_MIMO_MODEL"] = model
+                elif to_peer == "gemlatch":
+                    extra_env["AGENT_RELAY_GEMLATCH_MODEL"] = model
             if effort:
                 if to_peer == "doubao":
                     extra_env["AGENT_RELAY_DOUBAO_EFFORT"] = effort

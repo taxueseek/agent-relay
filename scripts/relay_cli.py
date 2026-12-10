@@ -729,6 +729,8 @@ def cmd_delegate(args: argparse.Namespace) -> int:
             os.environ["AGENT_RELAY_GROK_MODEL"] = resolved_model
         elif to_peer in ("mimo", "mimocode", "mimo_code") and resolved_model:
             os.environ["AGENT_RELAY_MIMO_MODEL"] = resolved_model
+        elif to_peer == "gemlatch" and resolved_model:
+            os.environ["AGENT_RELAY_GEMLATCH_MODEL"] = resolved_model
         if not effort_arg and default_effort:
             effort_arg = default_effort
     if effort_arg:
@@ -737,7 +739,7 @@ def cmd_delegate(args: argparse.Namespace) -> int:
         elif to_peer == "grok":
             os.environ["AGENT_RELAY_GROK_EFFORT"] = effort_arg
     if not to_peer or to_peer == "auto":
-        print("ERROR: --to peer required (dim|doubao|claude|codex|grok|kimi_code|mimo), or pass a preset --model alias", file=sys.stderr)
+        print("ERROR: --to peer required (dim|doubao|claude|codex|grok|kimi_code|mimo|gemlatch), or pass a preset --model alias", file=sys.stderr)
         return 2
     if to_peer == "kimi":
         to_peer = "kimi_code"

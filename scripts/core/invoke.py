@@ -247,6 +247,28 @@ def grok_default_effort() -> str:
     return env or GROK_DEFAULT_EFFORT
 
 
+def gemlatch_default_mention() -> str:
+    """Custom MCP App mention name for gemlatch delegate."""
+    env = (os.environ.get("AGENT_RELAY_GEMLATCH_MENTION") or "").strip()
+    return env or "gemlatch"
+
+
+def gemlatch_default_model() -> str:
+    """Optional --web-model gate for gemlatch delegate (env AGENT_RELAY_GEMLATCH_MODEL)."""
+    from .peers import resolve_model_alias
+
+    env = (os.environ.get("AGENT_RELAY_GEMLATCH_MODEL") or "").strip()
+    if not env:
+        return ""
+    _, resolved, _ = resolve_model_alias(env, peer="gemlatch")
+    return resolved
+
+
+def gemlatch_default_ui_mode() -> str:
+    """Optional --ui-mode gate for gemlatch delegate (env AGENT_RELAY_GEMLATCH_UI_MODE)."""
+    return (os.environ.get("AGENT_RELAY_GEMLATCH_UI_MODE") or "").strip()
+
+
 _GROK_TRUTHY = {"1", "true", "yes", "on"}
 
 # Process-local only. These do not write ~/.grok/config.toml.
@@ -370,6 +392,92 @@ def unwrap_grok_stdout(stdout: str) -> tuple[str, str]:
     if not isinstance(text, str):
         text = data.get("text") if isinstance(data.get("text"), str) else ""
     return text, session_id
+
+
+_GEMLATCH_EXIT_LABELS = {
+    4: "needs_human (Gemini login/CAPTCHA/Allow-Deny required)",
+    5: "timeout (gemlatch delegate timed out)",
+    13: "gate_mismatch (--ui-mode or --web-model gate did not match)",
+    15: "rate_limited (Gemini Web model rate limited)",
+}
+
+
+def unwrap_gemlatch_stdout(stdout: str, exit_code: int = 0) -> tuple[str, str]:
+    """Convert gemlatch delegate --format json output into (one-screen text, task_id)."""
+    raw = stdout or ""
+    stripped = raw.strip()
+    data: dict[str, Any] | None = None
+    if stripped.startswith("{"):
+        try:
+            parsed = json.loads(stripped)
+            if isinstance(parsed, dict):
+                data = parsed
+        except json.JSONDecodeError:
+            data = None
+    if data is None:
+        if exit_code in _GEMLATCH_EXIT_LABELS:
+            payload = {
+                "done": [],
+                "files": [],
+                "open": [],
+                "friction": [f"gemlatch exit={exit_code}: {_GEMLATCH_EXIT_LABELS[exit_code]}"],
+                "verify": "unknown",
+            }
+            return json.dumps(payload, ensure_ascii=False), ""
+        return raw, ""
+
+    task_id = str(data.get("task_id") or data.get("taskId") or "")
+    status = str(data.get("status") or "").strip().lower()
+    summary = str(data.get("summary") or data.get("report") or data.get("message") or "").strip()
+    files_raw = data.get("changed_files") or data.get("files") or []
+    files = [str(f) for f in files_raw if f] if isinstance(files_raw, list) else []
+    done: list[str] = []
+    open_items: list[str] = []
+    friction: list[str] = []
+
+    if summary:
+        if exit_code == 0 and status not in ("failed", "error", "needs_human", "rate_limited", "gate_mismatch"):
+            done.append(summary[:400])
+        else:
+            open_items.append(summary[:400])
+
+    err = str(data.get("error") or data.get("reason") or "").strip()
+    if exit_code in _GEMLATCH_EXIT_LABELS:
+        msg = _GEMLATCH_EXIT_LABELS[exit_code]
+        retry_after = data.get("retry_after_sec")
+        if retry_after is not None:
+            msg = f"{msg} retry_after_sec={retry_after}"
+        if err:
+            msg = f"{msg}: {err[:200]}"
+        friction.append(msg)
+    elif status in ("needs_human", "rate_limited", "gate_mismatch"):
+        msg = status
+        retry_after = data.get("retry_after_sec")
+        if retry_after is not None:
+            msg = f"{msg} retry_after_sec={retry_after}"
+        if err:
+            msg = f"{msg}: {err[:200]}"
+        friction.append(msg)
+    elif err:
+        friction.append(err[:240])
+
+    verify = "pass" if (exit_code == 0 and status in ("ok", "done", "completed", "success", "")) else "fail"
+    payload = {
+        "done": done,
+        "files": files[:20],
+        "open": open_items,
+        "friction": friction,
+        "verify": verify,
+    }
+    return json.dumps(payload, ensure_ascii=False), task_id
+
+
+def _unwrap_peer_stdout(peer: str, raw_stdout: str, exit_code: int = 0) -> tuple[str, str]:
+    if peer == "grok":
+        return unwrap_grok_stdout(raw_stdout)
+    if peer == "gemlatch":
+        return unwrap_gemlatch_stdout(raw_stdout, exit_code=exit_code)
+    return raw_stdout, ""
 
 
 def split_dim_model(spec: str) -> tuple[str, str]:
@@ -671,6 +779,9 @@ def peer_resume_cmd(peer: str, session_id: str) -> str:
     if peer == "doubao":
         binary = resolve_binary("doubao") or "doubao"
         return f"{binary} --resume {session_id}"
+    if peer == "gemlatch":
+        binary = resolve_binary("gemlatch") or "gemlatch"
+        return f"{binary} wait {session_id}"
     return f"{peer} --resume {session_id}"
 
 
@@ -794,6 +905,7 @@ def resolve_binary(peer: str, *, force_zcode: bool = False) -> str | None:
         "mimo": ["mimo", "mimocode"],
         "dim": ["dim"],
         "doubao": ["doubao"],
+        "gemlatch": ["gemlatch"],
     }
     # prefer explicit install locations first for kimi
     if peer == "kimi_code":
@@ -816,6 +928,10 @@ def resolve_binary(peer: str, *, force_zcode: bool = False) -> str | None:
             return str(c)
     if peer == "doubao":
         c = Path.home() / ".local" / "bin" / "doubao"
+        if c.is_file() and os.access(c, os.X_OK):
+            return str(c)
+    if peer == "gemlatch":
+        c = Path.home() / ".local" / "bin" / "gemlatch"
         if c.is_file() and os.access(c, os.X_OK):
             return str(c)
     for name in mapping.get(peer, [peer]):
@@ -1071,7 +1187,7 @@ def run_async_job(job_path: str | Path) -> int:
             env=peer_subprocess_env(peer, packet_dir, lean=bool(job.get("lean", True))),
         )
         raw_stdout = proc.stdout or ""
-        text_out, grok_sid = unwrap_grok_stdout(raw_stdout) if peer == "grok" else (raw_stdout, "")
+        text_out, grok_sid = _unwrap_peer_stdout(peer, raw_stdout, proc.returncode)
         stdout_path.write_text(raw_stdout, encoding="utf-8")
         stderr_path.write_text(proc.stderr or "", encoding="utf-8")
         duration = time.time() - t0
@@ -1519,6 +1635,26 @@ def invoke_peer(
                 "-p",
                 prompt,
             ]
+        elif peer == "gemlatch":
+            cmd = [
+                binary,
+                "delegate",
+                "--task-file",
+                str(prompt_file),
+                "--workspace",
+                str(cwd),
+                "--mention",
+                gemlatch_default_mention(),
+                "--new-chat",
+                "--format",
+                "json",
+            ]
+            web_model = gemlatch_default_model()
+            if web_model:
+                cmd.extend(["--web-model", web_model])
+            ui_mode = gemlatch_default_ui_mode()
+            if ui_mode:
+                cmd.extend(["--ui-mode", ui_mode])
         else:
             cmd = [binary, "-p", prompt]
 
@@ -1627,7 +1763,7 @@ def invoke_peer(
         )
         duration = time.time() - t0
         raw_stdout = proc.stdout or ""
-        text_out, grok_sid = unwrap_grok_stdout(raw_stdout) if peer == "grok" else (raw_stdout, "")
+        text_out, grok_sid = _unwrap_peer_stdout(peer, raw_stdout, proc.returncode)
         stdout_path.write_text(raw_stdout, encoding="utf-8")
         stderr_path.write_text(proc.stderr or "", encoding="utf-8")
         summary = text_out.strip()
@@ -1700,7 +1836,7 @@ def invoke_peer(
             )
             duration = time.time() - t0
             raw_stdout = proc.stdout or ""
-            text_out, _ = unwrap_grok_stdout(raw_stdout) if peer == "grok" else (raw_stdout, "")
+            text_out, _ = _unwrap_peer_stdout(peer, raw_stdout, proc.returncode)
             stdout_path.write_text(raw_stdout, encoding="utf-8")
             stderr_path.write_text(proc.stderr or "", encoding="utf-8")
             summary = text_out.strip()

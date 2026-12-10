@@ -26,6 +26,7 @@ KNOWN_PEERS = (
     "trae_cn",
     "dim",
     "doubao",
+    "gemlatch",
     "reasonix",
 )
 
@@ -52,6 +53,10 @@ PEER_MARKERS: dict[str, list[Path]] = {
         Path.home() / "Library" / "Application Support" / "doubao_cli",
         Path.home() / ".local" / "bin" / "doubao",
     ],
+    "gemlatch": [
+        Path.home() / ".gemlatch-chrome-profile",
+        Path.home() / ".local" / "bin" / "gemlatch",
+    ],
     "reasonix": [Path.home() / ".reasonix" / "sessions"],
 }
 
@@ -65,6 +70,7 @@ PEER_BINARIES: dict[str, list[str]] = {
     "mimo": ["mimo", "mimocode"],
     "dim": ["dim"],
     "doubao": ["doubao"],
+    "gemlatch": ["gemlatch"],
 }
 
 # App-bundled zcode.cjs is experimental; invoke disabled unless env opt-in.
@@ -147,6 +153,10 @@ def probe_peer(peer_id: str) -> PeerStatus:
         c = Path.home() / ".local" / "bin" / "doubao"
         if c.is_file() and os.access(c, os.X_OK):
             bins.append(str(c))
+    if peer_id == "gemlatch" and not bins:
+        c = Path.home() / ".local" / "bin" / "gemlatch"
+        if c.is_file() and os.access(c, os.X_OK):
+            bins.append(str(c))
     present = bool(found) or bool(bins)
     # evidence if digger knows it or local markers exist
     digger_ids = digger_env_ids()
@@ -171,6 +181,8 @@ def probe_peer(peer_id: str) -> PeerStatus:
         notes = "dim CLI (dim exec)"
     elif peer_id == "doubao" and bins:
         notes = "doubao CLI (doubao -p)"
+    elif peer_id == "gemlatch" and bins:
+        notes = "gemlatch CLI (gemlatch delegate -> Gemini Web)"
     return PeerStatus(
         id=peer_id,
         present=present,
@@ -410,6 +422,15 @@ MODEL_PRESETS: tuple[dict[str, Any], ...] = (
         "model": "grok-4.7",
         "effort": "medium",
         "role": "跨家族代码审查、挑刺与疑难排障（原生 Grok Build，防同源盲区）",
+    },
+    {
+        "alias": "gemini-web",
+        "aliases": ("gemini-web", "gemlatch", "gemini-web-pro"),
+        "tier": "free",
+        "peer": "gemlatch",
+        "model": "Pro,Thinking",
+        "effort": "",
+        "role": "Gemini Web 网页端额度 0-token-wait 编码子代理（需外部 gemlatch CLI + Developer Mode + Chrome CDP）",
     },
 )
 

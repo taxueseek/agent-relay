@@ -157,7 +157,8 @@ def test_elite_model_presets_and_alias_resolution():
         text=True,
     )
     data = json.loads(out)
-    assert len(data["models"]) == 4
+    assert len(data["models"]) == 5
+    assert any(m["alias"] == "gemini-web" and m["peer"] == "gemlatch" for m in data["models"])
 
     dry = mcp_server.execute_tool(
         "relay_delegate",
@@ -305,3 +306,87 @@ def test_suggest_to_peer_and_resolve_model_alias_edge_cases(monkeypatch):
     assert peers_mod.resolve_model_alias("grok-4.7", peer="AUTO") == ("grok", "grok-4.7", "medium")
     assert peers_mod.resolve_model_alias("grok-4.7", peer="Grok") == ("grok", "grok-4.7", "medium")
     assert peers_mod.resolve_model_alias("grok-4.7", peer="doubao") == ("doubao", "grok-4.7", "")
+
+
+def test_gemlatch_dry_run_command_and_alias(tmp_path, monkeypatch):
+    from core import peers as peers_mod
+
+    assert "gemlatch" in peers_mod.KNOWN_PEERS
+    assert peers_mod.resolve_model_alias("gemini-web", peer="auto") == ("gemlatch", "Pro,Thinking", "")
+    assert peers_mod.resolve_model_alias("gemini-web", peer="grok") == ("grok", "gemini-web", "")
+
+    pkt_dir = tmp_path / "pkt"
+    pkt_dir.mkdir()
+    pkt = {"id": "gl-pkt", "goal": "audit module", "cwd": str(tmp_path)}
+    (pkt_dir / "packet.json").write_text(json.dumps(pkt), encoding="utf-8")
+    (pkt_dir / "HANDOFF.md").write_text("# Handoff\naudit module\n", encoding="utf-8")
+
+    monkeypatch.setenv("AGENT_RELAY_GEMLATCH_MENTION", "my-mcp")
+    monkeypatch.setenv("AGENT_RELAY_GEMLATCH_MODEL", "Pro,Thinking")
+    monkeypatch.setenv("AGENT_RELAY_GEMLATCH_UI_MODE", "task")
+    with mock.patch("core.invoke.resolve_binary", return_value="/usr/local/bin/gemlatch"):
+        res = inv.invoke_peer("gemlatch", pkt, pkt_dir, cwd=tmp_path, dry_run=True, wait=True)
+    assert res.ok is True
+    assert res.cmd[0:3] == ["/usr/local/bin/gemlatch", "delegate", "--task-file"]
+    assert "--workspace" in res.cmd and str(tmp_path) in res.cmd
+    assert "--mention" in res.cmd and "my-mcp" in res.cmd
+    assert "--new-chat" in res.cmd
+    assert "--format" in res.cmd and "json" in res.cmd
+    assert "--web-model" in res.cmd and "Pro,Thinking" in res.cmd
+    assert "--ui-mode" in res.cmd and "task" in res.cmd
+
+
+def test_unwrap_gemlatch_stdout_success_and_error_codes():
+    ok_raw = json.dumps({
+        "status": "completed",
+        "task_id": "t-42",
+        "summary": "Fixed parser edge case",
+        "changed_files": ["src/parser.rs"],
+    })
+    text, tid = inv.unwrap_gemlatch_stdout(ok_raw, exit_code=0)
+    assert tid == "t-42"
+    data = json.loads(text)
+    assert data["done"] == ["Fixed parser edge case"]
+    assert data["files"] == ["src/parser.rs"]
+    assert data["friction"] == []
+    assert data["verify"] == "pass"
+
+    rl_raw = json.dumps({
+        "status": "rate_limited",
+        "task_id": "t-43",
+        "retry_after_sec": 120,
+        "error": "Pro quota exhausted",
+    })
+    text2, tid2 = inv.unwrap_gemlatch_stdout(rl_raw, exit_code=15)
+    assert tid2 == "t-43"
+    data2 = json.loads(text2)
+    assert data2["verify"] == "fail"
+    assert len(data2["friction"]) == 1
+    assert "rate_limited" in data2["friction"][0]
+    assert "retry_after_sec=120" in data2["friction"][0]
+    assert "Pro quota exhausted" in data2["friction"][0]
+
+    # Non-JSON exit=4 (needs_human) must still emit structured friction
+    text3, tid3 = inv.unwrap_gemlatch_stdout("CAPTCHA required", exit_code=4)
+    assert tid3 == ""
+    data3 = json.loads(text3)
+    assert data3["friction"] and "needs_human" in data3["friction"][0]
+    assert data3["verify"] == "unknown"
+
+
+def test_mcp_delegate_passes_gemlatch_model_env(monkeypatch):
+    captured = {}
+
+    def fake_run_cli(cmd, cwd=None, timeout=180, extra_env=None):
+        captured["cmd"] = cmd
+        captured["extra_env"] = extra_env or {}
+        return 0, "DRY_RUN: gemlatch delegate ...", ""
+
+    monkeypatch.setattr(mcp_server, "_run_cli", fake_run_cli)
+    res = mcp_server.execute_tool(
+        "relay_delegate",
+        {"task": "check repo", "model": "gemini-web", "dry_run": True},
+    )
+    assert res.get("isError") is not True
+    assert captured["cmd"][:4] == ["delegate", "--to", "gemlatch", "--task"]
+    assert captured["extra_env"].get("AGENT_RELAY_GEMLATCH_MODEL") == "Pro,Thinking"

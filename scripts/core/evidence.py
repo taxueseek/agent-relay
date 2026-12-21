@@ -190,20 +190,23 @@ def list_sessions(
         except RuntimeError:
             echolib = None
         if echolib is not None:
+            raw_zcode: list[Any] | None = None
             try:
                 rows = echolib.zcode_db_list_sessions(limit=limit, keyword="")
                 if isinstance(rows, list):
-                    return _normalize_session_rows(rows, default_agent="zcode")
-                if isinstance(rows, dict) and "sessions" in rows:
-                    return _normalize_session_rows(rows["sessions"], default_agent="zcode")
+                    raw_zcode = rows
+                elif isinstance(rows, dict) and "sessions" in rows:
+                    raw_zcode = rows["sessions"]
             except Exception:
                 try:
-                    return _normalize_session_rows(
-                        echolib.zcode_list_sessions(limit=limit) or [],
-                        default_agent="zcode",
-                    )
+                    raw_zcode = echolib.zcode_list_sessions(limit=limit) or []
                 except Exception:
-                    pass
+                    raw_zcode = None
+            if raw_zcode:
+                if scope in ("current", "project"):
+                    raw_zcode = _filter_zcode_rows_for_project(raw_zcode, project)
+                if raw_zcode:
+                    return _normalize_session_rows(raw_zcode, default_agent="zcode")
 
     if not prefer_native or discover_sd_root():
         mod = load_sd_recall_module()
@@ -264,6 +267,40 @@ def list_sessions(
         return native_find(agent=agent, scope=scope, limit=limit, project=project)
 
     return []
+
+
+def _filter_zcode_rows_for_project(rows: list[Any], project: Path) -> list[Any]:
+    """Keep only zcode session rows whose workspace/cwd matches ``project``."""
+    from .session_discover import session_in_project
+
+    proj = project.resolve()
+    proj_s = str(proj)
+    proj_posix = proj.as_posix()
+    kept: list[Any] = []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        matched = False
+        for key in ("cwd", "workspace", "project", "project_path", "workdir"):
+            val = str(r.get(key) or "").strip()
+            if not val:
+                continue
+            try:
+                if Path(val).expanduser().resolve() == proj:
+                    matched = True
+                    break
+            except OSError:
+                pass
+            if val in (proj_s, proj_posix):
+                matched = True
+                break
+        if not matched:
+            path = str(r.get("path") or r.get("jsonl_path") or r.get("file") or "").strip()
+            if path and not path.startswith("zcode://") and session_in_project(path, "zcode", proj):
+                matched = True
+        if matched:
+            kept.append(r)
+    return kept
 
 
 def _normalize_session_rows(
@@ -478,8 +515,13 @@ def resolve_session(
     session: str | None = None,
     peer: str = "auto",
     cwd: Path | None = None,
+    allow_global_fallback: bool = True,
 ) -> dict[str, Any]:
-    """Return {path, peer, id} for packing. Project-scoped when cwd is set."""
+    """Return {path, peer, id} for packing. Project-scoped when cwd is set.
+
+    Set allow_global_fallback=False for scoped delegations so an empty/isolated
+    workspace does not inherit an unrelated project's session.
+    """
     project = (cwd or Path.cwd()).resolve()
     if session:
         p = Path(session).expanduser()
@@ -519,7 +561,7 @@ def resolve_session(
             rows = list_sessions(try_peer, limit=5, cwd=project, prefer_native=True)
             if rows:
                 break
-    if not rows:
+    if not rows and allow_global_fallback:
         rows = list_sessions(
             use_peer if use_peer != "auto" else "cross",
             limit=5,

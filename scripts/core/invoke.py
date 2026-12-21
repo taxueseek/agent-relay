@@ -1884,14 +1884,42 @@ def invoke_peer(
         return result
     except subprocess.TimeoutExpired as e:
         duration = time.time() - t0
-        out_s = e.stdout if isinstance(e.stdout, str) else (e.stdout.decode() if e.stdout else "")
+        out_s = e.stdout if isinstance(e.stdout, str) else (e.stdout.decode("utf-8", errors="replace") if e.stdout else "")
+        err_s = e.stderr if isinstance(e.stderr, str) else (e.stderr.decode("utf-8", errors="replace") if e.stderr else "")
+        err_lines = [ln.strip() for ln in err_s.splitlines() if ln.strip()]
+        stderr_tail = err_lines[-1][:240] if err_lines else ""
+        combined_stderr = (f"{err_s.rstrip()}\n" if err_s.strip() else "") + f"timeout after {timeout}s\n"
         try:
             if stdout_path:
                 Path(stdout_path).write_text(out_s or "", encoding="utf-8")
             if stderr_path:
-                Path(stderr_path).write_text(f"timeout after {timeout}s\n", encoding="utf-8")
+                Path(stderr_path).write_text(combined_stderr, encoding="utf-8")
         except Exception:
             pass
+        vcmd = pkt.get("verify_cmd") or extract_verify_cmd(str(pkt.get("goal") or ""))
+        friction = [f"timeout after {timeout}s"]
+        if stderr_tail:
+            friction.append(f"stderr: {stderr_tail}")
+        verify = {
+            "cmd": vcmd,
+            "result": "fail" if vcmd else "skipped",
+            "exit_code": 124,
+            "stdout": "",
+            "stderr": stderr_tail,
+            "note": f"timeout after {timeout}s",
+        }
+        try:
+            write_result_json(
+                packet_dir,
+                peer=peer,
+                parsed={"done": [], "files": [], "open": [], "friction": friction, "source": "timeout"},
+                verify=verify,
+                duration_sec=duration,
+                exit_code=124,
+            )
+        except Exception:
+            pass
+        err_msg = f"timeout after {timeout}s" + (f" ({stderr_tail})" if stderr_tail else "")
         result = InvokeResult(
             peer=peer,
             ok=False,
@@ -1901,7 +1929,7 @@ def invoke_peer(
             stderr_path=str(stderr_path) if stderr_path else "",
             duration_sec=duration,
             summary="",
-            error=f"timeout after {timeout}s",
+            error=err_msg,
         )
         try:
             append_invoke_history(packet_dir, result)
@@ -1910,14 +1938,35 @@ def invoke_peer(
             pass
         return result
     except Exception as e:
+        duration = time.time() - t0
+        err_peer = peer if "peer" in dir() else "unknown"
+        try:
+            if stderr_path and not Path(stderr_path).exists():
+                Path(stderr_path).write_text(f"{e}\n", encoding="utf-8")
+            vcmd = pkt.get("verify_cmd") or extract_verify_cmd(str(pkt.get("goal") or ""))
+            write_result_json(
+                packet_dir,
+                peer=err_peer,
+                parsed={"done": [], "files": [], "open": [], "friction": [str(e)], "source": "error"},
+                verify={
+                    "cmd": vcmd,
+                    "result": "fail" if vcmd else "skipped",
+                    "exit_code": 1,
+                    "note": str(e)[:200],
+                },
+                duration_sec=duration,
+                exit_code=1,
+            )
+        except Exception:
+            pass
         result = InvokeResult(
-            peer=peer if "peer" in dir() else "unknown",
+            peer=err_peer,
             ok=False,
             exit_code=1,
             cmd=cmd,
             stdout_path=str(stdout_path) if stdout_path else "",
             stderr_path=str(stderr_path) if stderr_path else "",
-            duration_sec=time.time() - t0,
+            duration_sec=duration,
             summary="",
             error=str(e),
         )

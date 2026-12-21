@@ -9,10 +9,12 @@ Usage:
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -155,6 +157,15 @@ TOOLS: list[dict[str, Any]] = [
 
 _TOOL_NAMES = {t["name"] for t in TOOLS}
 _response_format = "content-length"
+_stdout_lock = threading.Lock()
+
+
+def _mcp_max_workers() -> int:
+    raw = os.environ.get("AGENT_RELAY_MCP_MAX_WORKERS", "").strip()
+    try:
+        return max(1, int(raw)) if raw else 8
+    except ValueError:
+        return 8
 
 
 def _ok(payload: Any) -> dict[str, Any]:
@@ -344,6 +355,11 @@ def execute_tool(name: str, arguments: dict[str, Any] | None = None) -> dict[str
             return _ok({"status": "ok", "peer": to_peer, "model": model, "output": out})
 
     except subprocess.TimeoutExpired:
+        if name == "relay_delegate":
+            return _err(
+                f"relay_delegate timed out after {args.get('timeout') or 180}s "
+                f"(peer={args.get('to_peer') or 'auto'}, model={args.get('model') or 'default'})"
+            )
         return _err(f"Tool '{name}' timed out")
     except Exception as exc:
         return _err(str(exc))
@@ -375,54 +391,82 @@ def handle_rpc(method: str, params: dict[str, Any] | None = None) -> dict[str, A
     return {"error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 
-def _send_message(payload: dict[str, Any]) -> None:
+def _send_message(payload: dict[str, Any], *, response_format: str | None = None) -> None:
+    fmt = response_format or _response_format
     encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    if _response_format == "ndjson":
-        sys.stdout.buffer.write(encoded + b"\n")
-    else:
-        header = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii")
-        sys.stdout.buffer.write(header + encoded)
-    sys.stdout.buffer.flush()
+    with _stdout_lock:
+        if fmt == "ndjson":
+            sys.stdout.buffer.write(encoded + b"\n")
+        else:
+            header = f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii")
+            sys.stdout.buffer.write(header + encoded)
+        sys.stdout.buffer.flush()
+
+
+def _dispatch_rpc_reply(req_id: Any, method: str, params: dict[str, Any] | None, fmt: str) -> None:
+    try:
+        result = handle_rpc(method, params)
+        if result is None:
+            return
+        if "error" in result and len(result) == 1:
+            _send_message({"jsonrpc": "2.0", "id": req_id, "error": result["error"]}, response_format=fmt)
+        else:
+            _send_message({"jsonrpc": "2.0", "id": req_id, "result": result}, response_format=fmt)
+    except Exception as exc:
+        _send_message(
+            {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}},
+            response_format=fmt,
+        )
 
 
 def run_stdio() -> None:
     global _response_format
     sys.stderr.write("[agent-relay-mcp] ready, waiting for stdin\n")
     sys.stderr.flush()
-    while True:
-        req_id = None
-        try:
-            line = sys.stdin.buffer.readline()
-            if not line:
-                break
-            header = line.decode("utf-8", errors="replace").strip()
-            if not header:
-                continue
-            if header.lower().startswith("content-length:"):
-                _response_format = "content-length"
-                length = int(header.split(":", 1)[1].strip())
-                while True:
-                    sep = sys.stdin.buffer.readline()
-                    if not sep or sep in (b"\r\n", b"\n"):
-                        break
-                body = sys.stdin.buffer.read(length).decode("utf-8", errors="replace")
-                req = json.loads(body)
-            else:
-                _response_format = "ndjson"
-                req = json.loads(header)
+    with ThreadPoolExecutor(max_workers=_mcp_max_workers(), thread_name_prefix="relay-mcp") as pool:
+        while True:
+            req_id = None
+            req_fmt = _response_format
+            try:
+                line = sys.stdin.buffer.readline()
+                if not line:
+                    break
+                header = line.decode("utf-8", errors="replace").strip()
+                if not header:
+                    continue
+                if header.lower().startswith("content-length:"):
+                    req_fmt = "content-length"
+                    _response_format = req_fmt
+                    length = int(header.split(":", 1)[1].strip())
+                    while True:
+                        sep = sys.stdin.buffer.readline()
+                        if not sep or sep in (b"\r\n", b"\n"):
+                            break
+                    body = sys.stdin.buffer.read(length).decode("utf-8", errors="replace")
+                    req = json.loads(body)
+                else:
+                    req_fmt = "ndjson"
+                    _response_format = req_fmt
+                    req = json.loads(header)
 
-            req_id = req.get("id")
-            result = handle_rpc(req.get("method", ""), req.get("params"))
-            if result is None:
-                continue
-            if "error" in result and len(result) == 1:
-                _send_message({"jsonrpc": "2.0", "id": req_id, "error": result["error"]})
-            else:
-                _send_message({"jsonrpc": "2.0", "id": req_id, "result": result})
-        except json.JSONDecodeError:
-            _send_message({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32700, "message": "Parse error"}})
-        except Exception as exc:
-            _send_message({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}})
+                req_id = req.get("id")
+                method = req.get("method", "")
+                params = req.get("params")
+                # Dispatch tool calls concurrently so parallel relay_delegate calls do not serialize.
+                if method == "tools/call":
+                    pool.submit(_dispatch_rpc_reply, req_id, method, params, req_fmt)
+                else:
+                    _dispatch_rpc_reply(req_id, method, params, req_fmt)
+            except json.JSONDecodeError:
+                _send_message(
+                    {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32700, "message": "Parse error"}},
+                    response_format=req_fmt,
+                )
+            except Exception as exc:
+                _send_message(
+                    {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}},
+                    response_format=req_fmt,
+                )
 
 
 def _test_mode() -> int:

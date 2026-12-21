@@ -755,7 +755,12 @@ def cmd_delegate(args: argparse.Namespace) -> int:
     evidence = None
     if sd_root:
         try:
-            ref = resolve_session(session=args.session, peer=from_peer, cwd=cwd)
+            ref = resolve_session(
+                session=args.session,
+                peer=from_peer,
+                cwd=cwd,
+                allow_global_fallback=bool(args.session),
+            )
             path = str(ref.get("path") or "")
             peer = ref.get("peer") or from_peer
             if path and path.strip():
@@ -881,6 +886,12 @@ def cmd_delegate(args: argparse.Namespace) -> int:
         print(f"DELEGATE_PARTIAL peer={to_peer} duration={duration}s verify={verify_result}")
     else:
         print(f"DELEGATE_FAIL peer={to_peer} duration={duration}s exit={result.exit_code}")
+        if result.error:
+            print(f"error: {result.error}")
+        if result.stderr_path:
+            sp = Path(result.stderr_path)
+            if sp.is_file() and sp.stat().st_size > 0:
+                print(f"stderr: {sp}")
 
     if done_items:
         print(f"done: {'; '.join(done_items[:5])}")
@@ -892,7 +903,8 @@ def cmd_delegate(args: argparse.Namespace) -> int:
         print(f"friction: {'; '.join(friction_items[:3])}")
     if result.session_id:
         print(f"session: {result.session_id}")
-    print(f"result: {result_json_path}")
+    if result_json_path.is_file():
+        print(f"result: {result_json_path}")
     print(f"packet: {out}/packet.json")
 
     if getattr(args, "visible", False) and result.session_id:

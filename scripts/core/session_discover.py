@@ -8,6 +8,7 @@ bound to Claude/Grok/Kimi/… storage layouts without installing session-digger.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import quote, unquote
@@ -98,27 +99,27 @@ def session_in_project(
             pass
         return name in ps and ("%2F" in ps or "%2f" in ps or "sessions" in ps)
 
-    # Kimi: digger only checks basename; we also match hashed project dir loosely
+    # Kimi: match full cwd or bounded project-dir token (e.g. wd_<name>_<hash>);
+    # avoid partial-word slug splits that cause cross-project false positives.
     if at in ("kimi", "kimi_code"):
-        if name and name.lower() in ps.lower():
+        if cwd_s in ps_res or cwd_posix in ps_res or cwd_s in ps:
             return True
-        # common hash prefix embeds workspace hint: wd_gpt_… / project slug fragments
-        slug_bits = [b for b in name.replace("-", "_").split("_") if len(b) >= 3]
-        hit = sum(1 for b in slug_bits if b.lower() in ps.lower())
-        if slug_bits and hit >= max(1, len(slug_bits) // 2):
-            return True
-        # parent project dir name exact
-        try:
-            # .../sessions/<project_key>/session_*/agents/main/wire.jsonl
-            p = Path(path)
-            for parent in p.parents:
-                if parent.name and parent.name not in ("sessions", "agents", "main", "session"):
-                    if name.lower() in parent.name.lower() or parent.name.lower() in name.lower():
-                        return True
+        if not name:
+            return False
+        parts = Path(path).parts
+        proj_key = ""
+        for idx, part in enumerate(parts):
+            if part == "sessions" and idx + 1 < len(parts):
+                proj_key = parts[idx + 1]
+                break
+        if not proj_key:
+            for parent in Path(path).parents:
+                if parent.name and parent.name not in ("sessions", "agents", "main") and not parent.name.startswith("session_"):
+                    proj_key = parent.name
                     break
-        except Exception:
-            pass
-        return False
+        if not proj_key:
+            return False
+        return bool(re.search(rf"(?:^|[/_-]){re.escape(name.lower())}(?:[/_-]|$)", proj_key.lower()))
 
     # Codex / zcode / generic: path contains project path or name
     if cwd_s in ps_res or cwd_posix in ps_res or cwd_s in ps:
@@ -236,10 +237,11 @@ def find_sessions(
     entries: list[tuple[str, str, str]] = []
     seen: set[str] = set()
 
+    project_scoped = scope in ("current", "project")
     for at in to_scan:
         batch: list[tuple[str, str, str]] = []
-        # Prefer env_map: only scan dirs bound to this workspace when scope=current
-        if scope == "current":
+        # Prefer env_map: only scan dirs bound to this workspace when project-scoped
+        if project_scoped:
             proj_dirs = resolve_env_project_dirs(at, project, home=home)
             for d in proj_dirs:
                 if at == "claude":
@@ -301,8 +303,8 @@ def find_sessions(
             seen.add(key)
             entries.append((sid, path, label))
 
-    # Safety filter when scope=current (in case env_map returned broad roots)
-    if scope == "current":
+    # Safety filter when project-scoped (in case env_map returned broad roots)
+    if project_scoped:
         entries = [e for e in entries if session_in_project(e[1], e[2], project)]
 
     entries.sort(key=lambda e: _mtime(e[1]), reverse=True)

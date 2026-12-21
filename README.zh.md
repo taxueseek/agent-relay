@@ -242,6 +242,14 @@ python3 scripts/eval_wave2.py --project . --dry-run
 
 ## 版本
 
+### v0.3.0
+
+- 新增原生 `grok` Build 审查路由、内置精锐模型预设（`models` 子命令）与 peer 回退修复
+- 优化 Harness 提示词，新增资源信号探测、摩擦点（`friction`）上报与有界 `VERIFY` 自动重试
+- 新增可选外部 `gemlatch` peer 适配器（支持 Gemini Web 委派）
+- 性能优化：`grok` 会话统计改用浅层 glob 与短缓存
+- 可靠性修复：MCP 工具并发分发、超时时落盘 `result.json` 与严格委派作用域控制
+
 ### v0.2.0
 
 - 升级为 **Skill + Antigravity 原生插件双模式**：新增根目录 `plugin.json`、`mcp_config.json`、`rules/AGENTS.md` 与 `skills/agent-relay/SKILL.md`（软链指向根 `SKILL.md` 单一真源）  

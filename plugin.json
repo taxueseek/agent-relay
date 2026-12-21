@@ -1,7 +1,7 @@
 {
   "name": "agent-relay",
   "displayName": "Agent Relay",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Cross-agent handoff and delegation plugin + skill for Antigravity, Claude Code, Codex, Grok, Kimi Code, MiMo, and Dim.",
   "author": {
     "name": "taxueseek",

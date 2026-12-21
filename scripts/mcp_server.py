@@ -29,7 +29,7 @@ from core.patterns import suggest_patterns  # noqa: E402
 from core.peers import list_model_presets, probe_all, resolve_model_alias, suggest_to_peer  # noqa: E402
 from core.plan import plan_action  # noqa: E402
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 TOOLS: list[dict[str, Any]] = [
     {

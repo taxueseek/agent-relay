@@ -19,7 +19,7 @@
 <p align="center">
   <a href="https://github.com/taxueseek/agent-relay/stargazers"><img src="https://img.shields.io/github/stars/taxueseek/agent-relay?style=social" alt="stars" /></a>
   <a href="https://github.com/taxueseek/agent-relay/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/taxueseek/agent-relay/ci.yml?branch=main&style=flat-square&label=CI" alt="CI" /></a>
-  <a href="https://github.com/taxueseek/agent-relay/releases"><img src="https://img.shields.io/badge/version-0.2.0-38bdf8?style=flat-square" alt="version 0.2.0" /></a>
+  <a href="https://github.com/taxueseek/agent-relay/releases"><img src="https://img.shields.io/badge/version-0.3.0-38bdf8?style=flat-square" alt="version 0.3.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-ISC-6f675e?style=flat-square" alt="ISC license" /></a>
   <a href="#mcp-tools"><img src="https://img.shields.io/badge/MCP-8%20tools-purple?style=flat-square" alt="MCP 8 tools" /></a>
   <a href="#quick-start"><img src="https://img.shields.io/badge/python-3.8%2B%20stdlib-34d399?style=flat-square" alt="Python 3.8+ stdlib" /></a>
@@ -184,5 +184,5 @@ See [README.zh.md](README.zh.md) for the complete Chinese guide, collaboration p
 ---
 
 <p align="center">
-  <sub>agent-relay v0.2.0 · Skill + Native AGY Plugin · Zero Pip Dependencies · Verified Handoffs</sub>
+  <sub>agent-relay v0.3.0 · Skill + Native AGY Plugin · Zero Pip Dependencies · Verified Handoffs</sub>
 </p>
